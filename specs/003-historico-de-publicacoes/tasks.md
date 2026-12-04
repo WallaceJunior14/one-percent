@@ -10,66 +10,67 @@ Até a T317, tudo roda com o Postgres local. O workflow diário só muda de comp
 
 ## Fase 0 — Base do banco
 
-- [ ] T300 ADR 0008: histórico em Postgres gerenciado (alternativas, custo, permissões, backup)
+- [x] T300 ADR 0008: histórico em Postgres gerenciado (alternativas, custo, permissões, backup)
   - Teste: —
   - Cobre: RNF-201
-- [ ] T301 Dependências (SQLAlchemy, psycopg, Alembic) no `pyproject.toml` e no lock com hashes; `compose.yaml` com Postgres local; Postgres no CI
+- [x] T301 Dependências (SQLAlchemy, psycopg, Alembic) no `pyproject.toml` e no lock com hashes; `compose.yaml` com Postgres local; Postgres no CI
   - Teste: `integration/history/test_database.py` — `connects_to_test_database`
   - Cobre: RNF-211
-- [ ] T302 Esquema do plan em `schema.py` e primeira migração
+- [x] T302 Esquema do plan em `schema.py` e primeira migração
   - Teste: `test_migrations.py` — `upgrades_downgrades_and_upgrades_again`, `schema_matches_migrations`
   - Cobre: RNF-209
-- [ ] T303 Funções `history_owner`, `history_writer` e `history_reader`, com permissões mínimas
+- [x] T303 Funções `history_owner`, `history_writer` e `history_reader`, com permissões mínimas
   - Teste: `test_permissions.py` — `writer_cannot_update_or_delete`, `reader_cannot_insert`
   - Cobre: RNF-210
-- [ ] T304 [P] Seção `history:` e `projection_min_days` no `pipeline.yaml`
+- [x] T304 [P] Seção `history:` e `projection_min_days` no `pipeline.yaml`
   - Teste: `test_pipeline_settings.py` — `loads_history_defaults`, `rejects_negative_repeat_window`
   - Cobre: RNF-208 (prazo configurável), RF-209 (janela configurável)
 
 ## Fase 1 — Gravar cada execução (H1)
 
-- [ ] T310 Porta `HistoryStore`, `NullHistoryStore` e versão em memória, com uma bateria de testes comum à versão Postgres
+- [x] T310 Porta `HistoryStore`, `NullHistoryStore` e versão em memória, com uma bateria de testes comum à versão Postgres
   - Teste: `test_store_contract.py` — `starting_same_run_twice_creates_one_run`, `run_without_result_is_reported_as_interrupted`
   - Cobre: RF-201, H1-6, RNF-211
-- [ ] T311 Dividir `run_pipeline` em `collect_stage` e `process_stage`, sem mudar o resultado publicado
+- [x] T311 Dividir `run_pipeline` em `collect_stage` e `process_stage`, sem mudar o resultado publicado
   - Teste: `test_pipeline_e2e.py` atual continua verde; `process_stage_runs_from_given_items`
   - Cobre: base da H5
-- [ ] T312 Decisão e motivo de cada item em todas as etapas; `dedupe` devolve os grupos
+- [x] T312 Decisão e motivo de cada item em todas as etapas; `dedupe` devolve os grupos
   - Teste: `test_decisions.py` — `every_collected_item_has_exactly_one_decision`, `duplicate_points_to_kept_item`
   - Cobre: H1-1, RF-202
-- [ ] T313 `SummaryBatch` com cada tentativa: resposta original, erros, encurtamentos e tokens. Lote cancelado informa o uso conhecido
+- [x] T313 `SummaryBatch` com cada tentativa: resposta original, erros, encurtamentos e tokens. Lote cancelado informa o uso conhecido
   - Teste: `test_anthropic_summarizer.py` — `keeps_raw_response_of_invalid_summary`, `records_shortened_fields`, `timeout_reports_known_usage`
   - Cobre: H1-4, RF-204
-- [ ] T314 [P] `collect` devolve o motivo e as tentativas de cada fonte com falha
+- [x] T314 [P] `collect` devolve o motivo e as tentativas de cada fonte com falha
   - Teste: `test_collect.py` — `reports_reason_and_attempts_of_failed_source`
   - Cobre: RF-206
-- [ ] T315 `PostgresHistoryStore` grava o resultado em uma transação: itens únicos por conteúdo, decisões, resumos, dia como texto, cards e parâmetros
+- [x] T315 `PostgresHistoryStore` grava o resultado em uma transação: itens únicos por conteúdo, decisões, resumos, dia como texto, cards e parâmetros
   - Teste: `test_postgres_store.py` — `stores_complete_run`, `same_item_on_two_days_keeps_one_identity`, `stored_day_is_identical_to_published_file`, `rolls_back_partial_result`
   - Cobre: H1-1, H1-5, H2-1, H2-4, RF-203, RF-205, RF-207
-- [ ] T316 CLI grava todos os estados: gerada, não publicada, pulada, falhou (inclusive configuração inválida). `--fake` não grava
+- [x] T316 CLI grava todos os estados: gerada, não publicada, pulada, falhou (inclusive configuração inválida). `--fake` não grava
   - Teste: `test_cli.py` — `records_run_below_minimum`, `records_skipped_run`, `records_summarizer_failure`, `records_invalid_settings`, `fake_run_is_not_recorded`
   - Cobre: H1-2, H1-3, RF-201
-- [ ] T317 Falha isolada: limites de tempo, 3 tentativas e alerta. Nenhum segredo em registros, logs ou erros
+- [x] T317 Falha isolada: limites de tempo, 3 tentativas e alerta. Nenhum segredo em registros, logs ou erros
   - Teste: `test_history_failures.py` — `publishes_when_database_is_down`, `publishes_when_database_is_slow`, `publishes_when_schema_is_outdated`, `never_exposes_secrets`
   - Cobre: RNF-204, RNF-205, RNF-207
 
 ## Fase 2 — Produção, confirmação e importação (H1, H2)
 
-- [ ] T320 Workflow `db-migrate.yml`, manual, no ambiente `production`
+- [x] T320 Workflow `db-migrate.yml`, manual, no ambiente `production`
   - Teste: `test_workflows.py` — `migrations_require_production_environment`
   - Cobre: RNF-210
-- [ ] T321 `docs/ops/historico.md`: criar o banco, as funções e os secrets, passo a passo
-  - Teste: seguido na T322
+- [x] T321 `docs/ops/historico.md`: criar o banco, as funções e os secrets, passo a passo
+  - Teste: seguido na T322 (o comando `history provision` automatiza as funções, as senhas e os secrets; testado com `gh` falso e Postgres local)
   - Cobre: RNF-205
-- [ ] T322 **[Autor]** Criar a conta e o projeto no Neon, cadastrar os secrets no GitHub e aprovar a primeira migração
+- [ ] T322 **[Autor]** Criar a conta e o projeto no Neon, rodar `history provision` (cadastra os secrets) e aprovar a primeira migração, seguindo `docs/ops/historico.md`
   - Pronto quando: `db-migrate` termina com sucesso
-- [ ] T323 `history confirm` e job `confirm` no workflow diário; secret do banco só nos passos que usam
+- [x] T323 `history confirm` e job `confirm` no workflow diário; secret do banco só nos passos que usam
   - Teste: `test_confirm.py` — `confirms_day_with_same_hash`, `does_not_confirm_unpublished_day`, `confirming_twice_changes_nothing`; `test_workflows.py` — `database_secret_is_scoped_to_steps`
   - Cobre: H1-7, RF-205
-- [ ] T324 `history import-site`: importa os dias ainda publicados
+- [x] T324 `history import-site`: importa os dias ainda publicados
   - Teste: `test_site_import.py` — `imports_published_days`, `importing_twice_does_not_duplicate`, `skips_days_already_recorded`
+  - Roda no job `confirm` de toda execução (recupera dias perdidos por falha do banco, RNF-207)
   - Cobre: H2-3, RF-211
-- [ ] T325 `history day`
+- [x] T325 `history day`
   - Teste: `test_queries.py` — `returns_day_removed_from_public_site`
   - Cobre: H2-1, H2-2, RF-208
 - [ ] T326 **Marco**: 3 dias de execuções gravadas e confirmadas em produção; volume medido e comparado com a estimativa do plan
@@ -142,3 +143,4 @@ Até a T317, tudo roda com o Postgres local. O workflow diário só muda de comp
 | Data | Mudança | Motivo |
 |---|---|---|
 | 2026-12-03 | Criação | Plan 003 aprovado |
+| 2026-12-03 | Fase 2 implementada (T320, T321, T323 a T325); T322 ganhou o comando `history provision` | Reduz a ativação a um comando do autor |

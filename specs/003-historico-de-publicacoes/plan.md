@@ -83,7 +83,10 @@ pipeline/
 │       ├── postgres.py        # implementação
 │       ├── schema.py          # tabelas (SQLAlchemy Core)
 │       ├── queries.py         # consultas do mantenedor
+│       ├── site.py            # leitura do site público (latest.json, daily/)
+│       ├── confirm.py         # confirmação pelo hash do latest.json
 │       ├── site_import.py     # importa os dias ainda publicados
+│       ├── provision.py       # funções, senhas e secrets numa só execução
 │       ├── cli.py             # comandos `history`
 │       └── migrations/
 └── tests/integration/history/ # contra Postgres real
@@ -132,7 +135,10 @@ O endereço do banco vem de `HISTORY_DATABASE_URL`. Sem ele, o pipeline roda com
 
 ### Comandos
 
-`history day | cost | sources | ops | versions | search | sample | review | export | import-site | confirm | purge`, todos com `--json`.
+`history day | cost | sources | ops | versions | search | sample | review | export | import-site | confirm | purge | provision`, todos com `--json` (exceto `day`, que já imprime o JSON do dia, e `provision`).
+
+- **`provision`** (ativação, T322): com o endereço do dono do banco (`HISTORY_ADMIN_URL`), roda `roles.sql`, troca a senha de cada função e cadastra `HISTORY_DATABASE_URL` (repositório) e `HISTORY_MIGRATION_URL` (ambiente `production`) com `gh secret set`, pela entrada padrão. Cria o ambiente `production` (autor como revisor, só `main`) se não existir. Usa o host direto do Neon (o `-pooler` recusa os limites de tempo). Não imprime nem grava senhas; rodar de novo troca as senhas.
+- **`confirm`** espera até 5 min o Pages servir o dia gravado, só se houver um dia recente por confirmar. **`import-site`** roda em toda execução, depois do `confirm`, e grava os dias de `daily/` que faltam (também recupera dias perdidos por falha do banco).
 
 - **Reprocessar** (H5): `reprocess RUN --settings outro.yaml`, na máquina do mantenedor. Mantém a data de referência original para as janelas e grava uma nova versão do dia.
 - **Republicar** (H5-3): entrada `republish_run` no workflow diário. Só aceita o dia atual, valida de novo e não chama o LLM.
@@ -213,3 +219,4 @@ O endereço do banco vem de `HISTORY_DATABASE_URL`. Sem ele, o pipeline roda com
 |---|---|---|
 | 2026-11-22 | Criação: arquivos em repositório privado | Spec 003 aprovada |
 | 2026-12-03 | Refeito com Postgres gerenciado; volume e repetição medidos com dados reais | O autor pediu nível profissional com o menor gasto possível |
+| 2026-12-03 | Fase 2: `history provision`, `confirm` e `import-site` no job `confirm` | Ativação em um comando e recuperação de dias perdidos |

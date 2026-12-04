@@ -82,9 +82,19 @@ export ANTHROPIC_API_KEY=...      # PowerShell: $env:ANTHROPIC_API_KEY = "..."
 |---|---|
 | `python -m one_percent run --fake --out out` | roda o pipeline com fontes reais e resumos falsos (sem custo); gera `out/latest.json` |
 | `python -m one_percent run --limit 3 --out out` | roda com o LLM real em só 3 itens (exige `ANTHROPIC_API_KEY`) |
-| `pytest` | testes |
+| `docker compose up -d --wait` | liga o Postgres local do histórico (porta 54329); desligar: `docker compose down` |
+| `pytest` | testes; os de banco só rodam com `TEST_DATABASE_URL` (veja abaixo) |
 | `ruff check .` / `ruff format .` | lint / formatação |
 | `mypy` | checagem de tipos (strict) |
+
+**Banco local e testes.** O histórico (spec 003) usa Postgres. Os testes de integração com banco leem **somente** `TEST_DATABASE_URL`, recusam host que não seja local e criam um banco descartável por teste, sem tocar nos dados do servidor. Sem a variável, eles são pulados; no CI (`CI=true`), a falta dela é falha. Ativação, troca de credenciais e recuperação em produção: [docs/ops/historico.md](docs/ops/historico.md).
+
+```bash
+cd pipeline
+docker compose up -d --wait
+export TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54329/postgres   # PowerShell: $env:TEST_DATABASE_URL = "..."
+pytest
+```
 
 **Dependências travadas.** O workflow diário instala `pipeline/requirements.lock` com `--require-hashes`. Ao mudar dependências no `pyproject.toml`, regenere o lock e commite junto:
 
@@ -92,6 +102,8 @@ export ANTHROPIC_API_KEY=...      # PowerShell: $env:ANTHROPIC_API_KEY = "..."
 pip install pip-tools
 pip-compile --generate-hashes --strip-extras --no-emit-index-url --output-file requirements.lock pyproject.toml
 ```
+
+O lock é instalado no Linux; ao regenerar no Windows, rode o `pip-compile` num contêiner `python:3.12-slim` para cobrir as dependências específicas de plataforma.
 
 ## Execução diária
 
