@@ -148,3 +148,17 @@ def test_pipeline_output_fixture_is_current(
     if os.environ.get("ONE_PERCENT_REGENERATE_FIXTURES") == "1":
         PIPELINE_OUTPUT_FIXTURE.write_text(text, encoding="utf-8", newline="\n")
     assert PIPELINE_OUTPUT_FIXTURE.read_text(encoding="utf-8") == text
+
+
+def test_process_stage_runs_from_given_items() -> None:
+    from one_percent.pipeline import collect_stage, process_stage
+
+    sources = _sources_covering_all_areas()
+    collected = collect_stage(CONFIG, sources, NOW)
+
+    result = process_stage(CONFIG, SETTINGS, collected.items, FakeSummarizer(), NOW)
+
+    assert result.counts.collected == len(collected.items)
+    assert result.counts.cards == len(result.day["cards"]) >= 15
+    assert len(result.decisions) == len(collected.items)
+    validate_daily_content(result.day)

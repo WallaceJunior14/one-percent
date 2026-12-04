@@ -3,9 +3,13 @@
 import argparse
 import json
 import logging
-from collections.abc import Sequence
+import os
+import uuid
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 
 import anthropic
 import httpx
@@ -13,11 +17,17 @@ import httpx
 from one_percent.config import load_config
 from one_percent.config.settings import (
     DEFAULT_SETTINGS_PATH,
+    ContentSettings,
     PipelineSettings,
     SettingsError,
     load_settings,
 )
 from one_percent.contract import ContractViolationError
+from one_percent.history.cli import add_history_parser, run_history
+from one_percent.history.guard import GuardedHistoryStore
+from one_percent.history.postgres import PostgresHistoryStore
+from one_percent.history.records import RunOutcome, RunStart
+from one_percent.history.store import HistoryStore, NullHistoryStore
 from one_percent.pipeline import run_pipeline
 from one_percent.publishing.day import local_date
 from one_percent.sources.arxiv import MIN_INTERVAL_SECONDS
@@ -51,6 +61,55 @@ def make_summarizer(args: argparse.Namespace, settings: PipelineSettings) -> Sum
     return AnthropicSummarizer(anthropic.Anthropic(), settings, max_items=args.limit)
 
 
+def make_history_store(args: argparse.Namespace) -> HistoryStore:
+    """Postgres só com `HISTORY_DATABASE_URL`; sem ela, ou com `--fake`, nada é gravado."""
+    url = os.environ.get("HISTORY_DATABASE_URL")
+    if args.fake or not url:
+        return NullHistoryStore()
+    return GuardedHistoryStore(lambda timeouts: PostgresHistoryStore(url, timeouts))
+
+
+def new_external_id() -> str:
+    """Id da execução, gerado uma vez por processo e reusado em todas as tentativas de gravar.
+
+    O workflow roda o comando até 2 vezes no mesmo job, com o mesmo `GITHUB_RUN_ID` e a mesma
+    tentativa do workflow; o sufixo aleatório separa os processos.
+    """
+    suffix = uuid.uuid4().hex[:12]
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    if run_id:
+        return f"gh-{run_id}-{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}-{suffix}"
+    return f"local-{suffix}"
+
+
+def pipeline_version() -> str:
+    try:
+        base = version("one-percent-pipeline")
+    except PackageNotFoundError:
+        base = "unknown"
+    sha = os.environ.get("GITHUB_SHA")
+    return f"{base}+{sha[:12]}" if sha else base
+
+
+def _run_start(
+    args: argparse.Namespace, settings: PipelineSettings | None, now: datetime, external_id: str
+) -> RunStart:
+    zone = (settings.content if settings else ContentSettings()).zone
+    params: Mapping[str, Any] = {
+        "fake": args.fake,
+        "limit": args.limit,
+        "skip_if_published": args.skip_if_published,
+        "settings": settings.model_dump(mode="json") if settings else None,
+    }
+    return RunStart(
+        external_id=external_id,
+        trigger=os.environ.get("GITHUB_EVENT_NAME", "manual"),
+        content_date=local_date(now, zone),
+        pipeline_version=pipeline_version(),
+        params=params,
+    )
+
+
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="one_percent", description="Pipeline do 1% ao Dia")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -74,6 +133,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="não faz nada se o latest.json já for do dia de hoje (para agendamentos repetidos)",
     )
     run.add_argument("--now", type=datetime.fromisoformat, help=argparse.SUPPRESS)
+    add_history_parser(commands)
     return parser.parse_args(argv)
 
 
@@ -92,16 +152,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
 
+    if args.command == "history":
+        return run_history(args)
+
+    history = make_history_store(args)
+    external_id = new_external_id()
+    now: datetime = args.now or datetime.now(UTC)
     try:
         settings = load_settings(args.settings)
     except SettingsError as error:
         logger.error("%s. Nada foi coletado; o conteúdo anterior continua valendo.", error)
+        history.finish_run(
+            _run_start(args, None, now, external_id),
+            RunOutcome(status="failed", reason="invalid_settings", cost_usd=0.0),
+        )
         return EXIT_PERMANENT_ERROR
 
-    now: datetime = args.now or datetime.now(UTC)
-    today = local_date(now, settings.content.zone).isoformat()
+    run = _run_start(args, settings, now, external_id)
+    today = run.content_date.isoformat()
     if args.skip_if_published and _already_published(args.out, today):
         logger.info("dia %s já publicado; nada a fazer", today)
+        history.finish_run(
+            run, RunOutcome(status="skipped", reason="already_published", cost_usd=0.0)
+        )
         return EXIT_PUBLISHED
 
     config = load_config()
@@ -114,7 +187,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 arxiv_interval=make_arxiv_interval(),
             )
             summarizer = make_summarizer(args, settings)
-            report = run_pipeline(config, settings, sources, summarizer, now, args.out)
+            report = run_pipeline(
+                config, settings, sources, summarizer, now, args.out, history=history, run=run
+            )
     except anthropic.APIStatusError as error:
         if error.status_code in PERMANENT_STATUS_CODES:
             logger.error(

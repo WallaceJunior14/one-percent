@@ -1,0 +1,28 @@
+# Postgres local para o histórico (spec 003) e para os testes de integração.
+# Mesma versão principal da produção (Neon, Postgres 18). Só para desenvolvimento:
+# a porta fica restrita a 127.0.0.1 e a senha abaixo não vale em nenhum outro lugar.
+#
+#   docker compose up -d --wait
+#   export TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54329/postgres
+name: one-percent-history
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      # A partir da versão 18 a imagem guarda os dados em /var/lib/postgresql/18/docker;
+      # o volume fica no diretório pai, como a imagem recomenda.
+      - history-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  history-data:

@@ -127,6 +127,16 @@ class LlmSettings(_Strict):
 class BudgetSettings(_Strict):
     monthly_usd: float = Field(default=5, gt=0)
     alert_ratio: float = Field(default=0.8, gt=0, le=1)
+    projection_min_days: int = Field(default=3, ge=1)
+    """Com menos dias de histórico, a projeção do mês não é usada."""
+
+
+class HistorySettings(_Strict):
+    repeat_window_days: int = Field(default=7, ge=0)
+    """Dias anteriores comparados para não repetir cards; 0 desliga a comparação."""
+    raw_retention_days: int = Field(default=180, ge=30)
+    quota_mb: int = Field(default=1000, gt=0)
+    quota_alert_ratio: float = Field(default=0.8, gt=0, le=1)
 
 
 class PipelineSettings(_Strict):
@@ -134,6 +144,7 @@ class PipelineSettings(_Strict):
     feed: FeedSettings = FeedSettings()
     llm: LlmSettings = LlmSettings()
     budget: BudgetSettings = BudgetSettings()
+    history: HistorySettings = HistorySettings()
 
 
 def _describe(error: ValidationError) -> str:

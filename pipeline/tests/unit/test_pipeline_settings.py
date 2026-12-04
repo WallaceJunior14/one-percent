@@ -86,3 +86,37 @@ def test_unreadable_yaml_is_a_settings_error(tmp_path: Path) -> None:
 def test_yaml_feed_matches_defaults_published_in_the_fixture() -> None:
     # O app compara os padrões dele com a fixture, que é gerada com os padrões do código.
     assert load_settings().feed == parse_settings({}).feed
+
+
+def test_loads_history_defaults() -> None:
+    settings = parse_settings({})
+
+    assert settings.history.repeat_window_days == 7
+    assert settings.history.raw_retention_days == 180
+    assert settings.history.quota_mb == 1000
+    assert settings.history.quota_alert_ratio == 0.8
+    assert settings.budget.projection_min_days == 3
+
+
+@pytest.mark.parametrize(
+    ("raw", "field"),
+    [
+        ({"history": {"repeat_window_days": -1}}, "history.repeat_window_days"),
+        ({"history": {"raw_retention_days": 29}}, "history.raw_retention_days"),
+        ({"history": {"quota_mb": 0}}, "history.quota_mb"),
+        ({"history": {"quota_alert_ratio": 1.5}}, "history.quota_alert_ratio"),
+        ({"budget": {"projection_min_days": 0}}, "budget.projection_min_days"),
+    ],
+)
+def test_rejects_invalid_history_value(raw: dict[str, Any], field: str) -> None:
+    with pytest.raises(SettingsError, match=field.replace(".", r"\.")):
+        parse_settings(raw)
+
+
+def test_rejects_negative_repeat_window() -> None:
+    with pytest.raises(SettingsError, match=r"history\.repeat_window_days"):
+        parse_settings({"history": {"repeat_window_days": -3}})
+
+
+def test_zero_repeat_window_disables_comparison() -> None:
+    assert parse_settings({"history": {"repeat_window_days": 0}}).history.repeat_window_days == 0

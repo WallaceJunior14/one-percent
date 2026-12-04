@@ -33,3 +33,10 @@ llm:
 budget:
   monthly_usd: 5
   alert_ratio: 0.8                   # alerta se o custo estimado do mês passar desta fração
+  projection_min_days: 3             # com menos dias de histórico, vale a regra simples (spec 002)
+
+history:                             # histórico no Postgres (spec 003); o endereço vem de HISTORY_DATABASE_URL
+  repeat_window_days: 7              # dias anteriores comparados para não repetir cards; 0 desliga
+  raw_retention_days: 180            # dados brutos não publicados; mínimo de 30
+  quota_mb: 1000                     # cota do plano do banco
+  quota_alert_ratio: 0.8             # alerta se o uso passar desta fração da cota

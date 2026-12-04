@@ -28,6 +28,11 @@ logger = logging.getLogger(__name__)
 class SourceFetchError(RuntimeError):
     """Falha ao buscar ou interpretar uma fonte. A mensagem começa com o id da fonte."""
 
+    def __init__(self, message: str, attempts: int = 1) -> None:
+        super().__init__(message)
+        self.attempts = attempts
+        """Quantas requisições foram feitas até desistir."""
+
 
 class TransientFetchError(SourceFetchError):
     """Falha que pode passar sozinha (timeout, conexão cortada, limite de requisições, 5xx)."""
@@ -121,6 +126,7 @@ def fetch_bytes(
                 retry.charge(retry_started)
             delay = retry.next_delay(attempt, failure.retry_after)
             if delay is None:
+                failure.attempts = attempt
                 raise
             logger.info("%s; nova tentativa em %.0f s", failure, delay)
             retry_started = retry.now()

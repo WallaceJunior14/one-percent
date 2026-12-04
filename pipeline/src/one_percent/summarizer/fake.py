@@ -6,7 +6,7 @@ from string import ascii_uppercase
 from one_percent.config.settings import QuizSettings
 from one_percent.domain.identity import card_id
 from one_percent.domain.models import ContentItem
-from one_percent.summarizer import LIMITS, Quiz, Summary, SummaryBatch
+from one_percent.summarizer import LIMITS, Quiz, Summary, SummaryAttempt, SummaryBatch
 
 
 class FakeSummarizer:
@@ -14,7 +14,12 @@ class FakeSummarizer:
         self._distractors = tuple(f"Outro assunto {ascii_uppercase[n]}" for n in range(distractors))
 
     def summarize(self, items: Sequence[ContentItem]) -> SummaryBatch:
-        return SummaryBatch({card_id(item): self._summary(item) for item in items})
+        summaries = {card_id(item): self._summary(item) for item in items}
+        attempts = tuple(
+            SummaryAttempt(cid, "succeeded", final_text=summary.model_dump_json())
+            for cid, summary in summaries.items()
+        )
+        return SummaryBatch(summaries, attempts=attempts, model="fake", prompt_version="fake")
 
     def _summary(self, item: ContentItem) -> Summary:
         is_paper = item.kind == "paper"

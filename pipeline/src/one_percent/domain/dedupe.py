@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 
 from one_percent.domain.models import ContentItem
@@ -43,6 +44,7 @@ class _Cluster:
     representative: ContentItem
     tokens: frozenset[str]
     urls: set[str] = field(default_factory=set)
+    duplicates: list[ContentItem] = field(default_factory=list)
 
     def matches(self, item: ContentItem, url: str, tokens: frozenset[str]) -> bool:
         if item.subarea_id != self.representative.subarea_id:
@@ -50,7 +52,17 @@ class _Cluster:
         return url in self.urls or _jaccard(tokens, self.tokens) >= TITLE_SIMILARITY_THRESHOLD
 
 
-def dedupe(items: list[ContentItem]) -> list[ContentItem]:
+@dataclass(frozen=True)
+class DedupeGroup:
+    """Itens do mesmo assunto. `kept` é o escolhido (com a cobertura preenchida)."""
+
+    kept: ContentItem
+    original: ContentItem
+    """O item escolhido como veio da coleta, para ligar os duplicados a ele."""
+    duplicates: tuple[ContentItem, ...]
+
+
+def dedupe_groups(items: Sequence[ContentItem]) -> list[DedupeGroup]:
     """Agrupa itens do mesmo assunto, mantém o da fonte de maior peso e registra a cobertura.
 
     A comparação por título só ocorre dentro da mesma subárea, para não fundir assuntos
@@ -66,4 +78,16 @@ def dedupe(items: list[ContentItem]) -> list[ContentItem]:
             clusters.append(_Cluster(representative=item, tokens=tokens, urls={url}))
         else:
             cluster.urls.add(url)
-    return [replace(c.representative, coverage=len(c.urls)) for c in clusters]
+            cluster.duplicates.append(item)
+    return [
+        DedupeGroup(
+            kept=replace(c.representative, coverage=len(c.urls)),
+            original=c.representative,
+            duplicates=tuple(c.duplicates),
+        )
+        for c in clusters
+    ]
+
+
+def dedupe(items: Sequence[ContentItem]) -> list[ContentItem]:
+    return [group.kept for group in dedupe_groups(items)]

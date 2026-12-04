@@ -1,23 +1,46 @@
-"""Orquestração: coletar → janela → deduplicar → ranquear → resumir → montar → publicar."""
+"""Orquestração: coletar → janela → deduplicar → ranquear → resumir → montar → publicar.
+
+O trabalho se divide em duas etapas, cada uma devolvendo um resultado imutável:
+`collect_stage` (rede) e `process_stage` (tudo o que depende só dos itens). O histórico
+(spec 003) é gravado a partir desses resultados, sem que as etapas conheçam o banco.
+"""
 
 import logging
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from one_percent.config import PipelineConfig
 from one_percent.config.settings import PipelineSettings
-from one_percent.domain.dedupe import dedupe
+from one_percent.domain.decisions import Decision, ItemDecision
+from one_percent.domain.dedupe import dedupe_groups
 from one_percent.domain.identity import card_id
+from one_percent.domain.models import ContentItem, RankedItem
 from one_percent.domain.ranking import select_top
 from one_percent.domain.window import is_within_window
+from one_percent.history.records import (
+    DayRecord,
+    PublishedCardRecord,
+    RunOutcome,
+    RunStart,
+    StageCounts,
+    describe_failure,
+    outcome_usage,
+)
+from one_percent.history.store import HistoryStore, NullHistoryStore
 from one_percent.publishing.cards import build_card
-from one_percent.publishing.day import build_day, local_date, prune_old_days, publish
+from one_percent.publishing.day import (
+    build_day,
+    local_date,
+    prune_old_days,
+    publish,
+    render_day,
+)
 from one_percent.sources import ContentSource
-from one_percent.sources.collect import collect, keywords_by_area
-from one_percent.summarizer import Summarizer
+from one_percent.sources.collect import CollectResult, collect, keywords_by_area
+from one_percent.summarizer import Summarizer, SummaryBatch
 
 logger = logging.getLogger(__name__)
 
@@ -36,23 +59,97 @@ class RunReport:
     published: bool
 
 
-def run_pipeline(
-    config: PipelineConfig,
-    settings: PipelineSettings,
-    sources: Iterable[ContentSource],
-    summarizer: Summarizer,
-    now: datetime,
-    out_dir: Path,
-) -> RunReport:
-    content = settings.content
-    collected = collect(sources, now, keywords_by_area(config))
-    recent = [
-        item for item in collected.items if is_within_window(item, now, content.windows.max_age)
-    ]
-    unique = dedupe(recent)
+@dataclass(frozen=True)
+class ProcessResult:
+    """O que a etapa de processamento decidiu, sem ter escrito nada em disco."""
+
+    day: dict[str, Any]
+    decisions: tuple[ItemDecision, ...]
+    counts: StageCounts
+    batch: SummaryBatch
+    cards_by_id: dict[str, ContentItem]
+    """Item coletado de cada card do dia, por `card_id`."""
+
+
+def collect_stage(
+    config: PipelineConfig, sources: Iterable[ContentSource], now: datetime
+) -> CollectResult:
+    return collect(sources, now, keywords_by_area(config))
+
+
+def _decide_selected(cid: str, batch: SummaryBatch, card_ids: set[str]) -> Decision:
+    if cid in batch.skipped:
+        return "over_item_limit"
+    if cid in card_ids:
+        return "card"
+    if cid in batch.summaries:
+        return "invalid_card"
+    attempt = next((a for a in batch.attempts if a.card_id == cid), None)
+    if attempt is not None and attempt.status == "succeeded" and attempt.errors:
+        return "invalid_summary"
+    return "no_summary"
+
+
+@dataclass(frozen=True)
+class Selection:
+    """O que a janela, a deduplicação e o ranking decidiram, antes de qualquer resumo."""
+
+    decisions: tuple[ItemDecision, ...]
+    """Decisões já definitivas: fora da janela, duplicados e abaixo do ranking."""
+    ranked: tuple[RankedItem, ...]
+    collected: int
+    in_window: int
+    unique: int
+
+    def counts(self) -> StageCounts:
+        return StageCounts(self.collected, self.in_window, self.unique, len(self.ranked))
+
+    def without_summaries(self) -> tuple[ItemDecision, ...]:
+        """Todas as decisões, para quando o resumo falhou: os ranqueados ficam sem resumo."""
+        pending = (
+            ItemDecision(r.item, "no_summary", position=r.rank, score=r.score) for r in self.ranked
+        )
+        return (*self.decisions, *pending)
+
+
+def select_stage(
+    settings: PipelineSettings, items: Sequence[ContentItem], now: datetime
+) -> Selection:
+    max_age = settings.content.windows.max_age
+    decisions: list[ItemDecision] = []
+    recent: list[ContentItem] = []
+    for item in items:
+        if is_within_window(item, now, max_age):
+            recent.append(item)
+        else:
+            decisions.append(ItemDecision(item, "out_of_window"))
+
+    groups = dedupe_groups(recent)
+    unique = [group.kept for group in groups]
+    for group in groups:
+        decisions.extend(
+            ItemDecision(duplicate, "duplicate", related=group.kept)
+            for duplicate in group.duplicates
+        )
     # Se o summarizer cortar itens por custo, perde os piores de cada subárea, não uma subárea.
     ranked = sorted(select_top(unique, now), key=lambda r: (r.rank, r.item.subarea_id))
+    ranked_ids = {id(r.item) for r in ranked}
+    decisions.extend(
+        ItemDecision(group.kept, "below_rank")
+        for group in groups
+        if id(group.kept) not in ranked_ids
+    )
+    return Selection(tuple(decisions), tuple(ranked), len(items), len(recent), len(unique))
 
+
+def summarize_stage(
+    config: PipelineConfig,
+    settings: PipelineSettings,
+    selection: Selection,
+    summarizer: Summarizer,
+    now: datetime,
+) -> ProcessResult:
+    ranked = selection.ranked
     batch = summarizer.summarize([r.item for r in ranked])
     cards: list[dict[str, Any]] = []
     for r in ranked:
@@ -60,22 +157,162 @@ def run_pipeline(
         if summary and (card := build_card(r, summary)):
             cards.append(card)
 
-    day = build_day(now, config, content, cards, settings.feed)
-    published = publish(day, out_dir, content.min_cards.total, content.min_cards.per_group)
-    if published:
-        prune_old_days(out_dir, local_date(now, content.zone), content.retention_days)
-
-    report = RunReport(
-        collected=len(collected.items),
-        in_window=len(recent),
-        unique=len(unique),
-        selected=len(ranked),
+    day = build_day(now, config, settings.content, cards, settings.feed)
+    card_ids = {card["id"] for card in day["cards"]}
+    decisions = (
+        *selection.decisions,
+        *(
+            ItemDecision(
+                r.item,
+                _decide_selected(card_id(r.item), batch, card_ids),
+                position=r.rank,
+                score=r.score,
+            )
+            for r in ranked
+        ),
+    )
+    counts = replace(
+        selection.counts(),
         summarized=len(batch.summaries),
         cards=len(day["cards"]),
-        shortened_fields=batch.shortened_fields,
-        estimated_cost_usd=batch.estimated_cost_usd,
+        shortened=batch.shortened_fields,
+    )
+    cards_by_id = {card_id(r.item): r.item for r in ranked if card_id(r.item) in card_ids}
+    return ProcessResult(day, decisions, counts, batch, cards_by_id)
+
+
+def process_stage(
+    config: PipelineConfig,
+    settings: PipelineSettings,
+    items: Sequence[ContentItem],
+    summarizer: Summarizer,
+    now: datetime,
+) -> ProcessResult:
+    selection = select_stage(settings, items, now)
+    return summarize_stage(config, settings, selection, summarizer, now)
+
+
+def _day_record(day: dict[str, Any], rendered: str, result: ProcessResult) -> DayRecord:
+    cards = tuple(
+        PublishedCardRecord(
+            card_id=card["id"],
+            position=position,
+            url=card["url"],
+            title=card["title"],
+            original_title=card.get("originalTitle"),
+            summary=card["summary"],
+            area_id=card["areaId"],
+            subarea_id=card["subareaId"],
+            kind=card["type"],
+            content=result.cards_by_id.get(card["id"]),
+        )
+        for position, card in enumerate(day["cards"], start=1)
+    )
+    return DayRecord.from_rendered(day, rendered, cards)
+
+
+def run_pipeline(
+    config: PipelineConfig,
+    settings: PipelineSettings,
+    sources: Iterable[ContentSource],
+    summarizer: Summarizer,
+    now: datetime,
+    out_dir: Path,
+    history: HistoryStore | None = None,
+    run: RunStart | None = None,
+) -> RunReport:
+    """Executa o dia inteiro e grava o resultado no histórico, se houver um.
+
+    Uma falha do histórico nunca chega aqui como exceção: o `HistoryStore` entregue pelo CLI a
+    isola. Qualquer erro do pipeline é registrado como execução que falhou e relançado.
+    """
+    store = history or NullHistoryStore()
+    if run is not None:
+        store.begin_run(run)
+    collected: CollectResult | None = None
+    selection: Selection | None = None
+    result: ProcessResult | None = None
+    try:
+        collected = collect_stage(config, sources, now)
+        selection = select_stage(settings, collected.items, now)
+        result = summarize_stage(config, settings, selection, summarizer, now)
+        content = settings.content
+        rendered = render_day(result.day)
+        published = publish(
+            result.day, out_dir, content.min_cards.total, content.min_cards.per_group
+        )
+        if published:
+            prune_old_days(out_dir, local_date(now, content.zone), content.retention_days)
+    except Exception as error:
+        if run is not None:
+            store.finish_run(run, _failed_outcome(error, collected, selection, result))
+        raise
+
+    if run is not None:
+        store.finish_run(
+            run,
+            RunOutcome(
+                status="generated" if published else "not_published",
+                reason=None if published else "below_minimum",
+                counts=result.counts,
+                decisions=result.decisions,
+                source_failures=collected.failures,
+                attempts=result.batch.attempts,
+                model=result.batch.model,
+                prompt_version=result.batch.prompt_version,
+                input_tokens=result.batch.input_tokens,
+                output_tokens=result.batch.output_tokens,
+                cost_usd=result.batch.estimated_cost_usd,
+                day=_day_record(result.day, rendered, result),
+            ),
+        )
+
+    report = RunReport(
+        collected=result.counts.collected,
+        in_window=result.counts.in_window,
+        unique=result.counts.unique,
+        selected=result.counts.selected,
+        summarized=result.counts.summarized or 0,
+        cards=result.counts.cards or 0,
+        shortened_fields=result.counts.shortened or 0,
+        estimated_cost_usd=result.batch.estimated_cost_usd,
         failed_sources=collected.failed_sources,
         published=published,
     )
     logger.info("resumo da execução: %s", report)
     return report
+
+
+def _failed_outcome(
+    error: Exception,
+    collected: CollectResult | None,
+    selection: Selection | None,
+    result: ProcessResult | None,
+) -> RunOutcome:
+    """O que já se sabe de uma execução que falhou: itens, decisões, contagens e fontes."""
+    usage = outcome_usage(error)
+    if result is not None:  # falhou depois dos resumos (por exemplo, contrato violado)
+        decisions, counts = result.decisions, result.counts
+    elif selection is not None:  # falhou durante os resumos
+        decisions, counts = selection.without_summaries(), selection.counts()
+    else:
+        decisions, counts = (), None
+    return RunOutcome(
+        status="failed",
+        reason=describe_failure(error),
+        counts=counts,
+        decisions=decisions,
+        source_failures=collected.failures if collected else (),
+        attempts=result.batch.attempts if result else (),
+        model=result.batch.model if result else "",
+        prompt_version=result.batch.prompt_version if result else "",
+        input_tokens=usage[0]
+        if usage[0] is not None
+        else (result.batch.input_tokens if result else None),
+        output_tokens=usage[1]
+        if usage[1] is not None
+        else (result.batch.output_tokens if result else None),
+        cost_usd=usage[2]
+        if usage[2] is not None
+        else (result.batch.estimated_cost_usd if result else None),
+    )

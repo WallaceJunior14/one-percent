@@ -10,7 +10,9 @@ import pytest
 from one_percent import cli
 from one_percent.contract import ContractViolationError
 from one_percent.domain.models import ContentItem
-from one_percent.summarizer import SummarizerError, SummaryBatch
+from one_percent.history.store import InMemoryHistoryStore, NullHistoryStore
+from one_percent.summarizer import BatchUsage, SummarizerError, SummaryBatch
+from one_percent.summarizer.fake import FakeSummarizer
 from tests.helpers import fixture_bytes
 
 NOW = datetime(2026, 11, 1, 10, 0, tzinfo=UTC).isoformat()
@@ -162,3 +164,122 @@ def test_contract_violation_exits_2_without_retry(
 
     assert exit_code == cli.EXIT_PERMANENT_ERROR
     assert "violação(ões) do contrato" in caplog.text
+
+
+@pytest.fixture
+def history(monkeypatch: pytest.MonkeyPatch) -> InMemoryHistoryStore:
+    store = InMemoryHistoryStore()
+    monkeypatch.setattr(cli, "make_history_store", lambda args: store)
+    return store
+
+
+def _only_run(history: InMemoryHistoryStore) -> tuple[str, str | None]:
+    [run] = history.list_runs()
+    return run.status, run.reason
+
+
+@pytest.mark.usefixtures("network")
+def test_records_run_below_minimum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, history: InMemoryHistoryStore
+) -> None:
+    monkeypatch.setattr(cli, "make_summarizer", lambda args, settings: FakeSummarizer())
+
+    exit_code = cli.main(["run", "--out", str(tmp_path), "--now", NOW])
+
+    assert exit_code == cli.EXIT_NOT_PUBLISHED
+    assert _only_run(history) == ("not_published", "below_minimum")
+    [run] = history.list_runs()
+    outcome = history.outcome(run.external_id)
+    assert outcome is not None and outcome.day is not None
+    assert outcome.counts is not None and outcome.counts.collected > 0
+    assert len(outcome.decisions) == outcome.counts.collected
+
+
+def test_records_skipped_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, history: InMemoryHistoryStore
+) -> None:
+    (tmp_path / "latest.json").write_text(json.dumps({"date": "2026-11-01"}), encoding="utf-8")
+    transport = httpx.MockTransport(_no_network)
+    monkeypatch.setattr(cli, "make_http_client", lambda: httpx.Client(transport=transport))
+
+    exit_code = cli.main(["run", "--skip-if-published", "--out", str(tmp_path), "--now", NOW])
+
+    assert exit_code == cli.EXIT_PUBLISHED
+    assert _only_run(history) == ("skipped", "already_published")
+
+
+@pytest.mark.usefixtures("network")
+def test_records_summarizer_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, history: InMemoryHistoryStore
+) -> None:
+    error = SummarizerError("batch x: tempo esgotado", usage=BatchUsage(100, 50, 0.002))
+    monkeypatch.setattr(cli, "make_summarizer", lambda args, settings: FailingSummarizer(error))
+
+    exit_code = cli.main(["run", "--out", str(tmp_path), "--now", NOW])
+
+    assert exit_code == cli.EXIT_NOT_PUBLISHED
+    status, reason = _only_run(history)
+    assert status == "failed"
+    assert reason is not None and "SummarizerError" in reason and "tempo esgotado" in reason
+    [run] = history.list_runs()
+    outcome = history.outcome(run.external_id)
+    assert outcome is not None
+    assert (outcome.input_tokens, outcome.output_tokens, outcome.cost_usd) == (100, 50, 0.002)
+
+
+@pytest.mark.usefixtures("network")
+def test_failure_without_known_usage_records_unknown_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, history: InMemoryHistoryStore
+) -> None:
+    error = SummarizerError("batch x: tempo esgotado")
+    monkeypatch.setattr(cli, "make_summarizer", lambda args, settings: FailingSummarizer(error))
+
+    cli.main(["run", "--out", str(tmp_path), "--now", NOW])
+
+    [run] = history.list_runs()
+    outcome = history.outcome(run.external_id)
+    assert outcome is not None and outcome.cost_usd is None
+
+
+def test_records_invalid_settings(tmp_path: Path, history: InMemoryHistoryStore) -> None:
+    settings = tmp_path / "pipeline.yaml"
+    settings.write_text("llm:\n  max_items_per_run: 0\n", encoding="utf-8")
+
+    exit_code = cli.main(["run", "--settings", str(settings), "--out", str(tmp_path), "--now", NOW])
+
+    assert exit_code == cli.EXIT_PERMANENT_ERROR
+    assert _only_run(history) == ("failed", "invalid_settings")
+
+
+@pytest.mark.usefixtures("network")
+def test_fake_run_is_not_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("HISTORY_DATABASE_URL", "postgresql://u:p@127.0.0.1:1/db")
+
+    exit_code = cli.main(["run", "--fake", "--out", str(tmp_path), "--now", NOW])
+
+    assert exit_code == cli.EXIT_NOT_PUBLISHED
+    assert "histórico" not in caplog.text
+    args = cli._parse_args(["run", "--fake"])
+    assert isinstance(cli.make_history_store(args), NullHistoryStore)
+
+
+def test_without_database_url_history_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HISTORY_DATABASE_URL", raising=False)
+
+    store = cli.make_history_store(cli._parse_args(["run"]))
+
+    assert isinstance(store, NullHistoryStore)
+
+
+def test_external_id_is_unique_per_process_even_within_the_same_workflow_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+
+    first, second = cli.new_external_id(), cli.new_external_id()
+
+    assert first != second
+    assert first.startswith("gh-123-1-")

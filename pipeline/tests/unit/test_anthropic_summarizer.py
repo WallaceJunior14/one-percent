@@ -50,8 +50,17 @@ def _errored(custom_id: str) -> SimpleNamespace:
 
 
 class FakeBatches:
-    def __init__(self, results: list[SimpleNamespace], statuses: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        results: list[SimpleNamespace],
+        statuses: list[str] | None = None,
+        *,
+        ends_after_cancel: bool = False,
+        results_error: Exception | None = None,
+    ) -> None:
         self._results = results
+        self._ends_after_cancel = ends_after_cancel
+        self._results_error = results_error
         self._statuses = statuses if statuses is not None else ["in_progress", "ended"]
         self.requests: list[dict[str, Any]] = []
         self.created = 0
@@ -63,10 +72,14 @@ class FakeBatches:
         return SimpleNamespace(id="batch_1", processing_status="in_progress")
 
     def retrieve(self, batch_id: str) -> SimpleNamespace:
+        if self.canceled and self._ends_after_cancel:
+            return SimpleNamespace(id=batch_id, processing_status="ended")
         status = self._statuses.pop(0) if len(self._statuses) > 1 else self._statuses[0]
         return SimpleNamespace(id=batch_id, processing_status=status)
 
     def results(self, batch_id: str) -> list[SimpleNamespace]:
+        if self._results_error is not None:
+            raise self._results_error
         return self._results
 
     def cancel(self, batch_id: str) -> SimpleNamespace:
@@ -342,3 +355,96 @@ def test_no_annotation_outside_actions(
     _summarizer(FakeBatches(results), _priced(monthly_usd=1)).summarize(items)
 
     assert "::warning::" not in capsys.readouterr().out
+
+
+def test_keeps_raw_response_of_invalid_summary() -> None:
+    item = make_item()
+    invalid = {**VALID_NEWS, "title": ""}
+    batch = _summarizer(FakeBatches([_succeeded(card_id(item), invalid)])).summarize([item])
+
+    (attempt,) = batch.attempts
+    assert batch.summaries == {}
+    assert attempt.card_id == card_id(item)
+    assert attempt.status == "succeeded"
+    assert json.loads(attempt.raw_response or "") == invalid
+    assert attempt.final_text is None
+    assert attempt.errors == ("title (string_too_short)",)
+    assert (attempt.input_tokens, attempt.output_tokens) == (500, 200)
+
+
+def test_keeps_attempts_of_unusable_results_and_valid_ones() -> None:
+    items = [make_item() for _ in range(3)]
+    ids = [card_id(item) for item in items]
+    results = [
+        _succeeded(ids[0], VALID_NEWS),
+        _errored(ids[1]),
+        _succeeded(ids[2], "{not json"),
+    ]
+
+    batch = _summarizer(FakeBatches(results)).summarize(items)
+
+    by_id = {attempt.card_id: attempt for attempt in batch.attempts}
+    assert by_id[ids[0]].errors == ()
+    assert json.loads(by_id[ids[0]].final_text or "")["title"] == "Título"
+    assert (by_id[ids[1]].status, by_id[ids[1]].raw_response) == ("errored", None)
+    assert by_id[ids[2]].errors == ("resposta não é JSON",)
+    assert (batch.input_tokens, batch.output_tokens) == (1000, 400)
+
+
+def test_records_shortened_fields() -> None:
+    item = make_item()
+    long_summary = "Frase curta. " + "palavra " * text_limits().long
+    results = [_succeeded(card_id(item), {**VALID_NEWS, "summary": long_summary})]
+
+    batch = _summarizer(FakeBatches(results)).summarize([item])
+
+    assert batch.attempts[0].shortened_fields == ("summary",)
+    assert batch.attempts[0].raw_response is not None
+    assert len(batch.attempts[0].raw_response or "") > text_limits().long
+
+
+def test_reports_items_left_out_by_the_cap_and_the_model() -> None:
+    items = [make_item() for _ in range(3)]
+
+    batch = _summarizer(FakeBatches([]), _llm(max_items_per_run=2)).summarize(items)
+
+    assert batch.skipped == (card_id(items[2]),)
+    assert batch.model == PipelineSettings().llm.model
+    assert len(batch.prompt_version) == 12
+
+
+def test_timeout_reports_known_usage() -> None:
+    item = make_item()
+    batches = FakeBatches(
+        [_succeeded(card_id(item), VALID_NEWS), _errored("x")],
+        statuses=["in_progress"],
+        ends_after_cancel=True,
+    )
+
+    with pytest.raises(SummarizerError, match="tempo") as error:
+        _summarizer(batches, _llm(batch_timeout_minutes=2)).summarize([item])
+
+    usage = error.value.usage
+    assert usage is not None
+    assert (usage.input_tokens, usage.output_tokens) == (500, 200)
+    assert usage.cost_usd == pytest.approx((500 * 0.05 + 200 * 0.25) / 1_000_000)
+
+
+def test_timeout_without_readable_results_has_unknown_usage() -> None:
+    batches = FakeBatches(
+        [], statuses=["in_progress"], ends_after_cancel=True, results_error=RuntimeError("falhou")
+    )
+
+    with pytest.raises(SummarizerError) as error:
+        _summarizer(batches, _llm(batch_timeout_minutes=2)).summarize([make_item()])
+
+    assert error.value.usage is None
+
+
+def test_timeout_does_not_wait_long_for_the_cancellation() -> None:
+    batches = FakeBatches([], statuses=["in_progress"])  # nunca termina, nem depois de cancelar
+
+    with pytest.raises(SummarizerError) as error:
+        _summarizer(batches, _llm(batch_timeout_minutes=2)).summarize([make_item()])
+
+    assert error.value.usage is None

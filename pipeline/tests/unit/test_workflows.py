@@ -84,3 +84,114 @@ def test_actions_are_pinned_by_commit_sha(path: Path) -> None:
     assert uses
     for action in uses:
         assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", action), action
+
+
+MIGRATE = WORKFLOWS / "db-migrate.yml"
+
+
+def _triggers(workflow: dict[str, Any]) -> dict[str, Any]:
+    # O YAML 1.1 lê a chave `on` como o booleano True.
+    triggers = workflow.get("on", workflow.get(True))
+    return triggers if isinstance(triggers, dict) else {name: None for name in triggers}
+
+
+def _steps_mentioning(workflow: dict[str, Any], secret: str) -> list[dict[str, Any]]:
+    return [
+        step
+        for job in workflow["jobs"].values()
+        for step in job["steps"]
+        if secret in yaml.dump(step)
+    ]
+
+
+def test_migrations_require_production_environment() -> None:
+    workflow = _load(MIGRATE)
+
+    assert list(_triggers(workflow)) == ["workflow_dispatch"]
+    assert workflow.get("permissions", {}) == {}
+    [job] = workflow["jobs"].values()
+    assert job["environment"] == "production"
+    assert job["permissions"] == {"contents": "read"}
+    assert "refs/heads/main" in job["if"]
+    checkouts = [s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@")]
+    assert all(step["with"]["persist-credentials"] is False for step in checkouts)
+
+
+def test_migrations_install_locked_dependencies_with_hashes() -> None:
+    [job] = _load(MIGRATE)["jobs"].values()
+
+    assert "pip install --require-hashes -r pipeline/requirements.lock" in _run_scripts(job)
+
+
+def test_migration_secret_is_scoped_to_the_migration_step() -> None:
+    workflow = _load(MIGRATE)
+
+    [step] = _steps_mentioning(workflow, "HISTORY_MIGRATION_URL")
+    assert "alembic upgrade head" in step["run"]
+    assert step["env"]["HISTORY_DATABASE_URL"] == "${{ secrets.HISTORY_MIGRATION_URL }}"
+    assert "env" not in workflow
+    assert all("env" not in job for job in workflow["jobs"].values())
+
+
+def test_database_secret_is_scoped_to_steps() -> None:
+    workflow = _load(DAILY)
+
+    assert "HISTORY_DATABASE_URL" not in yaml.dump(
+        {k: v for k, v in workflow.items() if k != "jobs"}
+    )
+    for job in workflow["jobs"].values():
+        assert "HISTORY_DATABASE_URL" not in yaml.dump(job.get("env", {}))
+    steps = _steps_mentioning(workflow, "HISTORY_DATABASE_URL")
+    assert [step["name"] for step in steps] == ["Generate content (up to 2 attempts)", "Confirm"]
+    for step in steps:
+        assert step["env"]["HISTORY_DATABASE_URL"] == "${{ secrets.HISTORY_DATABASE_URL }}"
+
+
+def test_confirm_job_runs_after_publish_and_cannot_write_to_the_repository() -> None:
+    confirm = _load(DAILY)["jobs"]["confirm"]
+
+    assert confirm["needs"] == "publish"
+    assert confirm["permissions"] == {"contents": "read"}
+    assert "ANTHROPIC_API_KEY" not in yaml.dump(confirm)
+    checkouts = [s for s in confirm["steps"] if s.get("uses", "").startswith("actions/checkout@")]
+    assert all(step["with"]["persist-credentials"] is False for step in checkouts)
+    assert "pip install --require-hashes -r pipeline/requirements.lock" in _run_scripts(confirm)
+
+
+def test_confirm_never_fails_the_daily_run() -> None:
+    workflow = _load(DAILY)
+    confirm = workflow["jobs"]["confirm"]
+    [step] = [s for s in confirm["steps"] if s.get("name") == "Confirm"]
+
+    assert confirm["continue-on-error"] is True
+    assert all("confirm" not in _needs(job) for job in workflow["jobs"].values())
+    # Cada comando termina em `|| echo`, e `import-site` roda mesmo se `confirm` falhar.
+    commands = [line for line in step["run"].splitlines() if "one_percent history" in line]
+    assert [c.split("history ")[1].split()[0] for c in commands] == ["confirm", "import-site"]
+    assert all("|| echo" in c for c in commands)
+
+
+def test_daily_run_without_the_database_secret_skips_history_steps() -> None:
+    confirm = _load(DAILY)["jobs"]["confirm"]
+    [step] = [s for s in confirm["steps"] if s.get("name") == "Confirm"]
+
+    assert '[ -z "$HISTORY_DATABASE_URL" ]' in step["run"]
+    assert "exit 0" in step["run"].split("one_percent history")[0]
+
+
+def test_publish_and_generate_are_unchanged_by_history() -> None:
+    jobs = _load(DAILY)["jobs"]
+
+    assert jobs["publish"]["needs"] == "generate"
+    assert jobs["publish"]["permissions"] == {"contents": "write"}
+    assert "confirm" not in _needs(jobs["generate"])
+
+
+def _needs(job: dict[str, Any]) -> list[str]:
+    needs = job.get("needs", [])
+    return [needs] if isinstance(needs, str) else list(needs)
+
+
+def test_fake_runs_are_not_confirmed_in_the_history() -> None:
+    confirm = _load(DAILY)["jobs"]["confirm"]
+    assert "!inputs.fake" in confirm["if"]

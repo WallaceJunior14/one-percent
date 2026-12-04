@@ -43,8 +43,22 @@ def field_limits(limits: TextLimits) -> dict[str, int]:
 FIELD_LIMITS: Mapping[str, int] = field_limits(LIMITS)
 
 
+@dataclass(frozen=True)
+class BatchUsage:
+    """Uso já conhecido de um lote, mesmo quando ele não terminou."""
+
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+
+
 class SummarizerError(RuntimeError):
     """Falha que impede gerar os resumos do dia."""
+
+    def __init__(self, message: str, usage: BatchUsage | None = None) -> None:
+        super().__init__(message)
+        self.usage = usage
+        """Tokens e custo dos itens concluídos, ou None se não deu para ler."""
 
 
 class Quiz(BaseModel):
@@ -80,12 +94,36 @@ def summary_model(distractors: int) -> type[Summary]:
 
 
 @dataclass(frozen=True)
+class SummaryAttempt:
+    """Uma tentativa de resumir um item, guardada para auditoria e reprocessamento."""
+
+    card_id: str
+    status: str
+    """Tipo do resultado do lote (`succeeded`, `errored`, `canceled`, `expired`)."""
+    raw_response: str | None = None
+    """Texto devolvido pelo modelo, antes de qualquer validação ou encurtamento."""
+    final_text: str | None = None
+    """O resumo aceito, em JSON; None se a tentativa não gerou um resumo válido."""
+    errors: tuple[str, ...] = ()
+    shortened_fields: tuple[str, ...] = ()
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+@dataclass(frozen=True)
 class SummaryBatch:
     summaries: dict[str, Summary]
     """Resumos indexados por `card_id`; itens que falharam ficam de fora."""
     shortened_fields: int = 0
     """Textos acima do limite que foram encurtados em vez de descartados."""
     estimated_cost_usd: float = 0.0
+    attempts: tuple[SummaryAttempt, ...] = ()
+    skipped: tuple[str, ...] = ()
+    """`card_id` dos itens que o limite por execução deixou de fora."""
+    model: str = ""
+    prompt_version: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 class Summarizer(Protocol):

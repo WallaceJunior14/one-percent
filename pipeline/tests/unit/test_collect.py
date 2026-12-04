@@ -50,3 +50,16 @@ def test_news_are_classified_into_subareas() -> None:
     result = collect([FakeSource("ok", [news])], NOW, KEYWORDS)
 
     assert result.items[0].subarea_id == "tech.security"
+
+
+def test_reports_reason_and_attempts_of_failed_source() -> None:
+    broken = FakeSource("broken", SourceFetchError("broken: HTTP 503", attempts=3))
+    buggy = FakeSource("buggy", ValueError("parser quebrou"))
+
+    result = collect([broken, buggy], NOW, KEYWORDS)
+
+    assert [(f.source_id, f.reason, f.attempts) for f in result.failures] == [
+        ("broken", "broken: HTTP 503", 3),
+        ("buggy", "ValueError", 1),
+    ]
+    assert result.failed_sources == ("broken", "buggy")

@@ -146,3 +146,22 @@ def test_no_retry_by_default() -> None:
     with pytest.raises(SourceFetchError, match="ReadTimeout"):
         fetch_bytes(client, "arxiv-ml", URL)
     assert calls == [1]
+
+
+def test_error_after_retries_reports_how_many_attempts_were_made() -> None:
+    time = FakeTime()
+    client, _ = _responses(503, 503, 503)
+
+    with pytest.raises(SourceFetchError) as error:
+        fetch_bytes(client, "arxiv", URL, retry=_policy(time))
+
+    assert error.value.attempts == 3
+
+
+def test_permanent_error_counts_a_single_attempt() -> None:
+    client, _ = _responses(404)
+
+    with pytest.raises(SourceFetchError) as error:
+        fetch_bytes(client, "arxiv", URL)
+
+    assert error.value.attempts == 1

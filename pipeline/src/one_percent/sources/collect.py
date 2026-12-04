@@ -10,7 +10,7 @@ import httpx
 from one_percent.config import PipelineConfig
 from one_percent.domain.classify import classify_subarea
 from one_percent.domain.models import ContentItem
-from one_percent.sources import ContentSource, RetryPolicy
+from one_percent.sources import ContentSource, RetryPolicy, SourceFetchError
 from one_percent.sources.arxiv import MIN_INTERVAL_SECONDS, ArxivSource
 from one_percent.sources.biorxiv import BiorxivSource
 from one_percent.sources.hf_papers import HfDailyPapersSource
@@ -22,10 +22,31 @@ logger = logging.getLogger(__name__)
 KeywordsByArea = Mapping[str, Mapping[str, Sequence[str]]]
 
 
+MAX_REASON_LENGTH = 300
+
+
+@dataclass(frozen=True)
+class SourceFailure:
+    source_id: str
+    reason: str
+    attempts: int
+
+
 @dataclass(frozen=True)
 class CollectResult:
     items: tuple[ContentItem, ...]
-    failed_sources: tuple[str, ...]
+    failures: tuple[SourceFailure, ...] = ()
+
+    @property
+    def failed_sources(self) -> tuple[str, ...]:
+        return tuple(failure.source_id for failure in self.failures)
+
+
+def _failure(source_id: str, error: Exception) -> SourceFailure:
+    if isinstance(error, SourceFetchError):
+        return SourceFailure(source_id, str(error)[:MAX_REASON_LENGTH], error.attempts)
+    # Erros inesperados podem carregar trechos do conteúdo: só o tipo vai para o histórico.
+    return SourceFailure(source_id, type(error).__name__, 1)
 
 
 def collect(
@@ -33,19 +54,19 @@ def collect(
 ) -> CollectResult:
     """Busca cada fonte; uma falha é registrada e não impede as demais."""
     items: list[ContentItem] = []
-    failed: list[str] = []
+    failures: list[SourceFailure] = []
     for source in sources:
         try:
             fetched = source.fetch(now)
         except Exception as error:
             logger.warning("fonte %s falhou: %s", source.id, error)
-            failed.append(source.id)
+            failures.append(_failure(source.id, error))
             continue
         logger.info("fonte %s: %d itens", source.id, len(fetched))
         items.extend(
             classify_subarea(item, keywords_by_area.get(item.area_id, {})) for item in fetched
         )
-    return CollectResult(items=tuple(items), failed_sources=tuple(failed))
+    return CollectResult(items=tuple(items), failures=tuple(failures))
 
 
 def build_sources(

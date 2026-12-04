@@ -76,6 +76,9 @@ jobs:
         env:
           # A chave só existe neste passo; o GitHub a mascara nos logs.
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Credencial `history_writer` (spec 003). Sem o secret, o histórico fica desligado e o
+          # dia é gerado como antes.
+          HISTORY_DATABASE_URL: ${{ secrets.HISTORY_DATABASE_URL }}
           PYTHONPATH: src
         run: |
           args="run --out ../site"
@@ -138,3 +141,44 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "content: $(jq -r .date latest.json)$([ "$FAKE" = "true" ] && echo ' (fake)')"
           git push origin gh-pages
+
+  # Confirma no histórico (spec 003) o que o site passou a servir e recupera dias que o banco
+  # perdeu. Roda depois da publicação, não escreve no repositório e nunca derruba a execução do
+  # dia: sem o secret, ou com o banco fora do ar, termina sem efeito.
+  confirm:
+    needs: publish
+    # Uma execução de teste publica resumos falsos, que não podem entrar no histórico.
+    if: ${{ !inputs.fake }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pipeline/requirements.lock
+
+      - name: Install locked dependencies
+        run: pip install --require-hashes -r pipeline/requirements.lock
+
+      - name: Confirm
+        working-directory: pipeline
+        env:
+          HISTORY_DATABASE_URL: ${{ secrets.HISTORY_DATABASE_URL }}
+          HISTORY_SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+          PYTHONPATH: src
+        run: |
+          if [ -z "$HISTORY_DATABASE_URL" ]; then
+            echo "Histórico desligado (sem secret); nada a confirmar."
+            exit 0
+          fi
+          # Espera até 5 min pelo GitHub Pages; o import-site roda mesmo se a confirmação falhar.
+          python -m one_percent history confirm || echo "::warning::O histórico não confirmou o dia; a próxima execução tenta de novo."
+          python -m one_percent history import-site || echo "::warning::O histórico não importou todos os dias do site; a próxima execução tenta de novo."

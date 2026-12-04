@@ -1,5 +1,6 @@
 """Validação do JSON diário contra o contrato compartilhado com o app (ADR 0001)."""
 
+import hashlib
 import json
 from dataclasses import dataclass
 from functools import cache
@@ -32,6 +33,12 @@ def _schema() -> dict[str, Any]:
     with SCHEMA_PATH.open(encoding="utf-8") as file:
         schema: dict[str, Any] = json.load(file)
     return schema
+
+
+@cache
+def contract_hash() -> str:
+    """Hash do arquivo do contrato; identifica contra qual versão cada dia foi validado."""
+    return hashlib.sha256(SCHEMA_PATH.read_bytes()).hexdigest()
 
 
 @cache
