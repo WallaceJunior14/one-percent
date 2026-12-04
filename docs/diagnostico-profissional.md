@@ -118,7 +118,10 @@ O `docs/sources.md` trata o uso como pessoal, mas os resumos **já são público
 | **Domínio próprio** | Não muda nada para o leitor. Antes de divulgar o APK, vale decidir: o endereço fica gravado no app (`app.json:31`) | Cerca de R$ 40 por ano por um `.com.br` (valor não confirmado na página oficial) |
 | **iOS** | Fora do escopo da spec 001 | — |
 
-## Decisões para o autor
+## Decisões do autor
 
-1. **Quem vai usar o app?** Só você, pessoas próximas ou o público. Isso define a urgência de 2.9 e a necessidade de uma conta de desenvolvedor.
-2. **Pode perder o histórico atual do Expo Go** ao instalar o app próprio, ou a spec 004 deve incluir a exportação?
+1. **Quem vai usar o app?** Decidido em 2026-12-03: **só o autor e pessoas próximas**. Com isso:
+   - A Play Store fica fora do plano.
+   - O APK vai direto para os aparelhos. Se o Android bloquear a instalação, usar a conta de distribuição limitada, gratuita.
+   - Em 2.9, basta tirar Fiocruz e Medical Xpress por enquanto, porque os resumos continuam públicos no GitHub Pages. As autorizações das outras fontes só são necessárias se o app for divulgado.
+2. **Em aberto: pode perder o histórico atual do Expo Go** ao instalar o app próprio, ou a spec 004 deve incluir a exportação?
