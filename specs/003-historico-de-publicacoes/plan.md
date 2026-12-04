@@ -2,7 +2,7 @@
 
 Spec: [spec.md](./spec.md)
 
-- **Status**: Rascunho (2ª versão, com Postgres; aguarda aprovação)
+- **Status**: Aprovado (2026-12-03)
 
 ## Resumo
 
