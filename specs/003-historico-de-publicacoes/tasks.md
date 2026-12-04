@@ -61,7 +61,7 @@ Até a T317, tudo roda com o Postgres local. O workflow diário só muda de comp
 - [x] T321 `docs/ops/historico.md`: criar o banco, as funções e os secrets, passo a passo
   - Teste: seguido na T322 (o comando `history provision` automatiza as funções, as senhas e os secrets; testado com `gh` falso e Postgres local)
   - Cobre: RNF-205
-- [ ] T322 **[Autor]** Criar a conta e o projeto no Neon, rodar `history provision` (cadastra os secrets) e aprovar a primeira migração, seguindo `docs/ops/historico.md`
+- [x] T322 **[Autor]** Criar a conta e o projeto no Neon, rodar `history provision` (cadastra os secrets) e aprovar a primeira migração, seguindo `docs/ops/historico.md`
   - Pronto quando: `db-migrate` termina com sucesso
 - [x] T323 `history confirm` e job `confirm` no workflow diário; secret do banco só nos passos que usam
   - Teste: `test_confirm.py` — `confirms_day_with_same_hash`, `does_not_confirm_unpublished_day`, `confirming_twice_changes_nothing`; `test_workflows.py` — `database_secret_is_scoped_to_steps`
