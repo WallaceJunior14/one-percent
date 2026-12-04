@@ -124,4 +124,4 @@ O `docs/sources.md` trata o uso como pessoal, mas os resumos **já são público
    - A Play Store fica fora do plano.
    - O APK vai direto para os aparelhos. Se o Android bloquear a instalação, usar a conta de distribuição limitada, gratuita.
    - Em 2.9, basta tirar Fiocruz e Medical Xpress por enquanto, porque os resumos continuam públicos no GitHub Pages. As autorizações das outras fontes só são necessárias se o app for divulgado.
-2. **Em aberto: pode perder o histórico atual do Expo Go** ao instalar o app próprio, ou a spec 004 deve incluir a exportação?
+2. **Pode perder o histórico atual do Expo Go?** Decidido em 2026-12-04: **sim**, o app instalado recomeça do zero ([spec 004](../specs/004-app-instalavel/spec.md)).
