@@ -78,19 +78,21 @@ Até a T317, tudo roda com o Postgres local. O workflow diário só muda de comp
 
 ## Fase 3 — Não repetir cards (H4)
 
-- [ ] T330 `exclude_published`, por URL ou título original, considerando o grupo inteiro
+- [x] T330 `exclude_published`, por URL ou título original, considerando o grupo inteiro
   - Teste: `test_exclude_published.py` — `drops_same_url`, `drops_similar_original_title`, `drops_group_when_any_member_was_published`, `zero_window_disables_comparison`
   - Cobre: H4-1, H4-2, H4-3, RF-209
-- [ ] T331 Integrar depois do dedupe e antes do ranking, só com dias anteriores confirmados
+- [x] T331 Integrar depois do dedupe e antes do ranking, só com dias anteriores confirmados
   - Teste: `test_pipeline_e2e.py` — `fills_slots_with_other_candidates`, `rerun_of_same_day_keeps_its_cards`, `publishes_without_comparison_when_history_is_unavailable`, `minimum_rule_is_unchanged`
   - Cobre: H4-4, H4-5
-- [ ] T332 Simular com os dias gravados antes de ligar: cards que sobrariam por grupo em cada dia
+- [x] T332 Simular com os dias gravados antes de ligar: cards que sobrariam por grupo em cada dia
+  - Resultado (2026-12-04): hoje, 100 cards em vez de 105. Nos 7 dias anteriores, o pior foi o domingo 29/11, com pelo menos 37 cards inéditos e 14 no menor grupo (mínimos: 15 e 7)
   - Pronto quando: nenhum dia simulado cai abaixo do mínimo, ou a janela padrão é revista com o autor
 - [ ] T333 **Marco**: 3 dias seguidos em produção sem card repetido
 
 ## Fase 4 — Backup, retenção e alertas
 
 - [ ] T340 `purge_expired` no banco e `history purge`
+  - Incluir na mesma migração: data do card anterior em `observations` (H4-1; hoje só existe na memória da execução). O código precisa aceitar a revisão anterior até a migração ser aplicada
   - Teste: `test_retention.py` — `deletes_only_expired_raw_data`, `keeps_source_of_published_cards`, `rejects_retention_below_30_days`
   - Cobre: RNF-208, RNF-210
 - [ ] T341 Workflow `db-backup.yml`: dump, restauração num Postgres temporário, conferência, criptografia
@@ -144,3 +146,4 @@ Até a T317, tudo roda com o Postgres local. O workflow diário só muda de comp
 |---|---|---|
 | 2026-12-03 | Criação | Plan 003 aprovado |
 | 2026-12-03 | Fase 2 implementada (T320, T321, T323 a T325); T322 ganhou o comando `history provision` | Reduz a ativação a um comando do autor |
+| 2026-12-04 | Fase 3 implementada (T330 a T332) e T322 concluída; data do card repetido (H4-1) entra na migração da T340 | Evita uma migração em produção só para uma coluna |

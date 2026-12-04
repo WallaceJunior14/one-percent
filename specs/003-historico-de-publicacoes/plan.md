@@ -119,6 +119,14 @@ docs/ops/historico.md          # configuração, restauração, troca de credenc
 
 `exclude_published` atua **depois** do dedupe e **antes** do ranking, para que outros candidatos ocupem as vagas. O grupo inteiro sai se qualquer item dele casar, por URL ou título original, com um card publicado na janela. Só contam dias anteriores e confirmados, então repetir a execução do mesmo dia não esvazia o feed.
 
+Como ficou (T330/T331):
+
+- `domain/published.py` tem `exclude_published(groups, published, today, window_days)`. Casa por URL canônica ou `card_id`, ou por título semelhante na mesma subárea, com a tokenização e o limiar de `dedupe.py` (`title_tokens`, `similar_titles`). Só contam dias em `[hoje - janela, ontem]`; janela 0 desliga.
+- O título comparado é o original: `item_contents.title`, senão `published_cards.original_title`, senão `title` (dias importados). O `HistoryStore.published_since(first, last)` entrega isso numa leitura só, só de dias com `publications`.
+- A leitura passa pelo `GuardedHistoryStore`: se falhar, o dia sai sem a comparação, com alerta, e `compared_with_history` fica `False`. `True` quando havia dias para comparar; nulo com janela 0 ou sem dias na janela.
+- O item mantido de cada grupo removido recebe `already_published`, com a data do card anterior em `ItemDecision.previous_date`. Os duplicados do grupo seguem como `duplicate`.
+- Desvio: a data do card anterior ainda não é gravada em `observations` (ver decisões pendentes do relatório da T331); sem migração nova, ela só se deduz pelo item (casamento por URL).
+
 ### Configuração (`pipeline.yaml`)
 
 ```yaml
