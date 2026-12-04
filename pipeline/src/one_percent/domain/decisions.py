@@ -1,6 +1,7 @@
 """Decisão tomada sobre cada item coletado, e por quê."""
 
 from dataclasses import dataclass
+from datetime import date
 from typing import Literal
 
 from one_percent.domain.models import ContentItem
@@ -29,3 +30,5 @@ class ItemDecision:
     position: int | None = None
     """Posição no ranking da subárea, para os itens que chegaram a ser ranqueados."""
     score: float | None = None
+    previous_date: date | None = None
+    """Para `already_published`, o dia do card anterior que casou com o grupo do item."""

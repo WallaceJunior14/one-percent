@@ -23,7 +23,7 @@ def publish_day(store: PostgresHistoryStore, out: Path, external_id: str, days: 
     report = run_pipeline(
         CONFIG,
         PipelineSettings(),
-        sources_covering_all_areas(CONFIG),
+        _sources_at(now),
         FakeSummarizer(),
         now,
         out,

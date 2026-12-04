@@ -1,4 +1,5 @@
-"""Orquestração: coletar → janela → deduplicar → ranquear → resumir → montar → publicar.
+"""Orquestração: coletar → janela → deduplicar → excluir já publicados → ranquear → resumir →
+montar → publicar.
 
 O trabalho se divide em duas etapas, cada uma devolvendo um resultado imutável:
 `collect_stage` (rede) e `process_stage` (tudo o que depende só dos itens). O histórico
@@ -8,7 +9,7 @@ O trabalho se divide em duas etapas, cada uma devolvendo um resultado imutável:
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from one_percent.domain.decisions import Decision, ItemDecision
 from one_percent.domain.dedupe import dedupe_groups
 from one_percent.domain.identity import card_id
 from one_percent.domain.models import ContentItem, RankedItem
+from one_percent.domain.published import PublishedRef, exclude_published
 from one_percent.domain.ranking import select_top
 from one_percent.domain.window import is_within_window
 from one_percent.history.records import (
@@ -113,8 +115,15 @@ class Selection:
 
 
 def select_stage(
-    settings: PipelineSettings, items: Sequence[ContentItem], now: datetime
+    settings: PipelineSettings,
+    items: Sequence[ContentItem],
+    now: datetime,
+    published: Sequence[PublishedRef] = (),
 ) -> Selection:
+    """Janela, deduplicação, exclusão do que já saiu em dias anteriores e ranking.
+
+    A exclusão vem antes do ranking para que outros candidatos ocupem as vagas.
+    """
     max_age = settings.content.windows.max_age
     decisions: list[ItemDecision] = []
     recent: list[ContentItem] = []
@@ -124,15 +133,28 @@ def select_stage(
         else:
             decisions.append(ItemDecision(item, "out_of_window"))
 
-    groups = dedupe_groups(recent)
-    unique = [group.kept for group in groups]
-    for group in groups:
+    all_groups = dedupe_groups(recent)
+    unique = [group.kept for group in all_groups]
+    for group in all_groups:
         decisions.extend(
             ItemDecision(duplicate, "duplicate", related=group.kept)
             for duplicate in group.duplicates
         )
+    exclusion = exclude_published(
+        all_groups,
+        published,
+        local_date(now, settings.content.zone),
+        settings.history.repeat_window_days,
+    )
+    groups = exclusion.kept
+    decisions.extend(
+        ItemDecision(group.kept, "already_published", previous_date=ref.content_date)
+        for group, ref in exclusion.removed
+    )
     # Se o summarizer cortar itens por custo, perde os piores de cada subárea, não uma subárea.
-    ranked = sorted(select_top(unique, now), key=lambda r: (r.rank, r.item.subarea_id))
+    ranked = sorted(
+        select_top([g.kept for g in groups], now), key=lambda r: (r.rank, r.item.subarea_id)
+    )
     ranked_ids = {id(r.item) for r in ranked}
     decisions.extend(
         ItemDecision(group.kept, "below_rank")
@@ -192,6 +214,32 @@ def process_stage(
     return summarize_stage(config, settings, selection, summarizer, now)
 
 
+@dataclass(frozen=True)
+class HistoryComparison:
+    """O que a leitura dos dias anteriores entregou, e o que registrar sobre ela."""
+
+    published: tuple[PublishedRef, ...] = ()
+    compared: bool | None = None
+    """True comparou com algum dia; False a leitura falhou; None desligada ou sem dias."""
+    alerts: tuple[str, ...] = ()
+
+
+COMPARISON_UNAVAILABLE = "comparação com dias anteriores indisponível: o dia foi publicado sem ela"
+
+
+def read_previous_days(
+    store: HistoryStore, settings: PipelineSettings, today: date
+) -> HistoryComparison:
+    """Lê os cards publicados em `[hoje - janela, ontem]`. Com janela 0, nem consulta o banco."""
+    window = settings.history.repeat_window_days
+    if window <= 0:
+        return HistoryComparison()
+    found = store.published_since(today - timedelta(days=window), today - timedelta(days=1))
+    if found is None:
+        return HistoryComparison(compared=False, alerts=(COMPARISON_UNAVAILABLE,))
+    return HistoryComparison(found, compared=True if found else None)
+
+
 def _day_record(day: dict[str, Any], rendered: str, result: ProcessResult) -> DayRecord:
     cards = tuple(
         PublishedCardRecord(
@@ -232,9 +280,11 @@ def run_pipeline(
     collected: CollectResult | None = None
     selection: Selection | None = None
     result: ProcessResult | None = None
+    comparison = HistoryComparison()
     try:
         collected = collect_stage(config, sources, now)
-        selection = select_stage(settings, collected.items, now)
+        comparison = read_previous_days(store, settings, local_date(now, settings.content.zone))
+        selection = select_stage(settings, collected.items, now, comparison.published)
         result = summarize_stage(config, settings, selection, summarizer, now)
         content = settings.content
         rendered = render_day(result.day)
@@ -245,7 +295,7 @@ def run_pipeline(
             prune_old_days(out_dir, local_date(now, content.zone), content.retention_days)
     except Exception as error:
         if run is not None:
-            store.finish_run(run, _failed_outcome(error, collected, selection, result))
+            store.finish_run(run, _failed_outcome(error, collected, selection, result, comparison))
         raise
 
     if run is not None:
@@ -263,6 +313,8 @@ def run_pipeline(
                 input_tokens=result.batch.input_tokens,
                 output_tokens=result.batch.output_tokens,
                 cost_usd=result.batch.estimated_cost_usd,
+                alerts=comparison.alerts,
+                compared_with_history=comparison.compared,
                 day=_day_record(result.day, rendered, result),
             ),
         )
@@ -288,6 +340,7 @@ def _failed_outcome(
     collected: CollectResult | None,
     selection: Selection | None,
     result: ProcessResult | None,
+    comparison: HistoryComparison,
 ) -> RunOutcome:
     """O que já se sabe de uma execução que falhou: itens, decisões, contagens e fontes."""
     usage = outcome_usage(error)
@@ -303,6 +356,8 @@ def _failed_outcome(
         counts=counts,
         decisions=decisions,
         source_failures=collected.failures if collected else (),
+        alerts=comparison.alerts,
+        compared_with_history=comparison.compared,
         attempts=result.batch.attempts if result else (),
         model=result.batch.model if result else "",
         prompt_version=result.batch.prompt_version if result else "",

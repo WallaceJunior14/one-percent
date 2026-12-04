@@ -89,12 +89,14 @@ def test_publishes_when_database_is_slow(tmp_path: Path) -> None:
     class SlowStore:
         def __init__(self, timeouts: StoreTimeouts) -> None:
             calls.append(timeouts)
+            self._limit = timeouts.total_seconds
 
-        def begin_run(self, run: RunStart) -> None:
-            clock.now += 50
+        def begin_run(self, *args: object) -> None:
+            clock.now += min(50, self._limit)  # o banco corta a consulta no limite pedido
             raise TimeoutError
 
         finish_run = begin_run
+        published_since = begin_run
 
         def list_runs(self) -> tuple[StoredRun, ...]:
             return ()
@@ -104,10 +106,11 @@ def test_publishes_when_database_is_slow(tmp_path: Path) -> None:
 
     assert _publish(store, tmp_path)
 
-    # begin_run e finish_run gastam no máximo 60 s cada um, somando as tentativas.
-    assert clock.now <= 2 * 60 + 2 * 2
+    # begin_run, a leitura dos dias anteriores e finish_run: no máximo 60 s cada um, somando as
+    # tentativas.
+    assert clock.now <= 3 * 60 + 3 * 2
     assert all(t.total_seconds <= 60 and t.connect_seconds <= 10 for t in calls)
-    assert len(calls) <= 6
+    assert len(calls) <= 9
     assert alerts
 
 

@@ -9,8 +9,10 @@ import logging
 import os
 import time
 from collections.abc import Callable
+from datetime import date
 from typing import TypeVar
 
+from one_percent.domain.published import PublishedRef
 from one_percent.history.postgres import HistorySchemaError, StoreTimeouts
 from one_percent.history.records import RunOutcome, RunStart, StoredRun
 from one_percent.history.store import HistoryStore
@@ -53,6 +55,11 @@ class GuardedHistoryStore:
 
     def list_runs(self) -> tuple[StoredRun, ...]:
         return self._guarded("consulta", lambda store: store.list_runs(), ())
+
+    def published_since(self, first: date, last: date) -> tuple[PublishedRef, ...] | None:
+        return self._guarded(
+            "comparação com dias anteriores", lambda store: store.published_since(first, last), None
+        )
 
     def _guarded(self, what: str, operation: Callable[[HistoryStore], T], fallback: T) -> T:
         started = self._clock()

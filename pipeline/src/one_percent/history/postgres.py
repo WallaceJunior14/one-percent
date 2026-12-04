@@ -5,15 +5,17 @@ abre e fecha a sua conexão, então nada fica aberto enquanto o LLM trabalha.
 """
 
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
-from sqlalchemy import Connection, Engine, insert, select, text
+from sqlalchemy import Connection, Engine, func, insert, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from one_percent.domain.decisions import ItemDecision
 from one_percent.domain.identity import card_id
 from one_percent.domain.models import ContentItem
 from one_percent.domain.normalize import canonical_url
+from one_percent.domain.published import PublishedRef
 from one_percent.history.database import create_history_engine
 from one_percent.history.migrate import expected_revision
 from one_percent.history.records import RunOutcome, RunStart, StoredRun, StoredStatus
@@ -23,6 +25,7 @@ from one_percent.history.schema import (
     item_contents,
     items,
     observations,
+    publications,
     published_cards,
     run_results,
     runs,
@@ -82,6 +85,34 @@ class PostgresHistoryStore:
             state: StoredStatus = status if status is not None else "interrupted"
             stored.append(StoredRun(external_id, state, reason))
         return tuple(stored)
+
+    def published_since(self, first: date, last: date) -> tuple[PublishedRef, ...]:
+        """Cards dos dias confirmados em `[first, last]`, numa leitura só.
+
+        O título original é o do item de origem; sem ele (dia importado), o `original_title` do
+        card, e por fim o próprio título.
+        """
+        query = (
+            select(
+                published_cards.c.card_id,
+                published_cards.c.url,
+                func.coalesce(
+                    item_contents.c.title, published_cards.c.original_title, published_cards.c.title
+                ),
+                published_cards.c.subarea_id,
+                days.c.content_date,
+            )
+            .select_from(
+                published_cards.join(days, days.c.id == published_cards.c.day_id)
+                .join(publications, publications.c.day_id == days.c.id)
+                .outerjoin(item_contents, item_contents.c.id == published_cards.c.content_id)
+            )
+            .where(days.c.content_date >= first, days.c.content_date <= last)
+        )
+        with self._engine.connect() as connection:
+            self.check_schema(connection)
+            rows = connection.execute(query).all()
+        return tuple(PublishedRef(*row) for row in rows)
 
     @staticmethod
     def check_schema(connection: Connection) -> None:

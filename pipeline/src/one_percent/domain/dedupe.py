@@ -22,7 +22,7 @@ _STOPWORDS = frozenset(
 )  # fmt: skip
 
 
-def _title_tokens(title: str) -> frozenset[str]:
+def title_tokens(title: str) -> frozenset[str]:
     ascii_title = (
         unicodedata.normalize("NFKD", title.lower()).encode("ascii", "ignore").decode("ascii")
     )
@@ -39,6 +39,11 @@ def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
     return len(a & b) / len(a | b)
 
 
+def similar_titles(a: frozenset[str], b: frozenset[str]) -> bool:
+    """Títulos (já em tokens) do mesmo assunto, pelo limiar usado em toda comparação."""
+    return _jaccard(a, b) >= TITLE_SIMILARITY_THRESHOLD
+
+
 @dataclass
 class _Cluster:
     representative: ContentItem
@@ -49,7 +54,7 @@ class _Cluster:
     def matches(self, item: ContentItem, url: str, tokens: frozenset[str]) -> bool:
         if item.subarea_id != self.representative.subarea_id:
             return False
-        return url in self.urls or _jaccard(tokens, self.tokens) >= TITLE_SIMILARITY_THRESHOLD
+        return url in self.urls or similar_titles(tokens, self.tokens)
 
 
 @dataclass(frozen=True)
@@ -72,7 +77,7 @@ def dedupe_groups(items: Sequence[ContentItem]) -> list[DedupeGroup]:
     clusters: list[_Cluster] = []
     for item in ordered:
         url = canonical_url(item.url)
-        tokens = _title_tokens(item.title)
+        tokens = title_tokens(item.title)
         cluster = next((c for c in clusters if c.matches(item, url, tokens)), None)
         if cluster is None:
             clusters.append(_Cluster(representative=item, tokens=tokens, urls={url}))
