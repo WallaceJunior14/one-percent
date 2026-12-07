@@ -10,6 +10,7 @@ from one_percent.config import load_config
 from one_percent.config.settings import PipelineSettings
 from one_percent.history.confirm import confirm_hash, content_digest
 from one_percent.history.database import create_history_engine
+from one_percent.history.migrate import upgrade
 from one_percent.history.postgres import PostgresHistoryStore
 from one_percent.history.records import RunStart
 from one_percent.history.site_import import import_site
@@ -95,10 +96,9 @@ def test_null_store_has_nothing_to_compare() -> None:
     assert NullHistoryStore().published_since(date(2026, 11, 1), date(2026, 11, 2)) == ()
 
 
-def test_second_day_leaves_out_the_confirmed_card_and_records_why(
-    migrated_database: TestDatabase, writer_url: str, tmp_path: Path
-) -> None:
-    store = PostgresHistoryStore(writer_url)
+def _repeat_a_confirmed_card(url: str, tmp_path: Path) -> str:
+    """Dois dias seguidos em que o segundo traz de novo um card do primeiro; devolve a URL dele."""
+    store = PostgresHistoryStore(url)
     yesterday = NOW - timedelta(days=1)
     first_sources = _sources_at(yesterday)
     repeated = first_sources[0].fetch(yesterday)[0]
@@ -131,15 +131,43 @@ def test_second_day_leaves_out_the_confirmed_card_and_records_why(
     )
 
     assert second.published
-    [(url, decision)] = _rows(
+    return repeated.url
+
+
+def test_second_day_leaves_out_the_confirmed_card_and_records_why(
+    migrated_database: TestDatabase, writer_url: str, tmp_path: Path
+) -> None:
+    repeated_url = _repeat_a_confirmed_card(writer_url, tmp_path)
+
+    [(url, decision, previous)] = _rows(
         migrated_database,
-        "select c.url, o.decision from observations o join item_contents c on c.id = o.content_id "
+        "select c.url, o.decision, o.previous_date from observations o "
+        "join item_contents c on c.id = o.content_id "
         "join runs r on r.id = o.run_id where r.external_id = 'run-b' "
         "and o.decision = 'already_published'",
     )
-    assert (url, decision) == (repeated.url, "already_published")
+    assert (url, decision) == (repeated_url, "already_published")
+    assert previous == TODAY - timedelta(days=1)
     assert _rows(
         migrated_database,
         "select compared_with_history from run_results join runs on runs.id = run_id "
         "where external_id = 'run-b'",
     ) == [(True,)]
+
+
+def test_records_the_run_on_the_previous_schema_revision(
+    test_database: TestDatabase, tmp_path: Path
+) -> None:
+    engine = create_history_engine(test_database.admin_url)
+    with engine.connect() as connection:
+        connection.execute(text("set role history_owner"))
+        upgrade(connection, "0002")
+    engine.dispose()
+
+    repeated_url = _repeat_a_confirmed_card(test_database.admin_url, tmp_path)
+
+    assert _rows(
+        test_database,
+        "select c.url from observations o join item_contents c on c.id = o.content_id "
+        "where o.decision = 'already_published'",
+    ) == [(repeated_url,)]

@@ -28,6 +28,7 @@ from one_percent.history.roles import OWNER, READER, WRITER, bootstrap_roles
 ADMIN_VARIABLE = "HISTORY_ADMIN_URL"
 WRITER_SECRET = "HISTORY_DATABASE_URL"  # noqa: S105 - nome do secret, não a senha
 OWNER_SECRET = "HISTORY_MIGRATION_URL"  # noqa: S105 - nome do secret, não a senha
+READER_SECRET = "HISTORY_BACKUP_URL"  # noqa: S105 - nome do secret, não a senha
 ENVIRONMENT = "production"
 PASSWORD_BYTES = 32
 POOLER_SUFFIX = "-pooler"
@@ -163,7 +164,7 @@ def provision(
 
     repeat = (
         " As senhas do banco já foram trocadas; repita o mesmo comando para trocar de novo e "
-        "cadastrar os dois secrets."
+        "cadastrar os secrets."
     )
     _set_secret(gh, repo, WRITER_SECRET, _role_url(admin, WRITER, passwords[WRITER]), None, repeat)
     out(f"Secret {WRITER_SECRET} cadastrado no repositório.")
@@ -171,6 +172,8 @@ def provision(
         gh, repo, OWNER_SECRET, _role_url(admin, OWNER, passwords[OWNER]), ENVIRONMENT, repeat
     )
     out(f"Secret {OWNER_SECRET} cadastrado no ambiente {ENVIRONMENT}.")
+    _set_secret(gh, repo, READER_SECRET, _role_url(admin, READER, passwords[READER]), None, repeat)
+    out(f"Secret {READER_SECRET} cadastrado no repositório (backup).")
 
 
 def _first_line(result: GhResult) -> str:

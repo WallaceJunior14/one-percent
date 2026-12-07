@@ -1,0 +1,51 @@
+name: DB purge
+
+# Retenção dos dados brutos do histórico (spec 003, RNF-208). Só manual, e só a partir do main.
+# `purge_expired` só roda com a credencial do dono do banco, que existe apenas no ambiente
+# `production` (aprovação do autor); a credencial do workflow diário não consegue apagar.
+# Rode depois de um backup conferido (db-backup.yml). Veja docs/ops/historico.md.
+on:
+  workflow_dispatch:
+
+# Sem permissões por padrão; o job declara só o que precisa.
+permissions: {}
+
+concurrency:
+  group: db-purge
+  cancel-in-progress: false
+
+jobs:
+  purge:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pipeline/requirements.lock
+
+      # Versões e hashes fixos: nenhuma dependência muda sem um commit.
+      - name: Install locked dependencies
+        run: pip install --require-hashes -r pipeline/requirements.lock
+
+      - name: Purge expired raw data
+        working-directory: pipeline
+        env:
+          # A credencial só existe neste passo; o GitHub a mascara nos logs.
+          HISTORY_DATABASE_URL: ${{ secrets.HISTORY_MIGRATION_URL }}
+          PYTHONPATH: src
+        run: |
+          if [ -z "$HISTORY_DATABASE_URL" ]; then
+            echo "::error::Secret HISTORY_MIGRATION_URL não configurado no ambiente production. Veja docs/ops/historico.md."
+            exit 1
+          fi
+          python -m one_percent history purge

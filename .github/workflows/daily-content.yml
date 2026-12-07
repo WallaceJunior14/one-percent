@@ -182,3 +182,5 @@ jobs:
           # Espera até 5 min pelo GitHub Pages; o import-site roda mesmo se a confirmação falhar.
           python -m one_percent history confirm || echo "::warning::O histórico não confirmou o dia; a próxima execução tenta de novo."
           python -m one_percent history import-site || echo "::warning::O histórico não importou todos os dias do site; a próxima execução tenta de novo."
+          # Avisos de cota do banco e de fonte que falha dias seguidos; nunca falham a execução.
+          python -m one_percent history alerts || echo "::warning::Não foi possível verificar os alertas do histórico."

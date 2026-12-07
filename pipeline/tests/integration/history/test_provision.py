@@ -107,7 +107,12 @@ def test_creates_working_credentials_and_registers_them_as_secrets(
     _run(test_database, gh)
 
     secrets = gh.secrets()
-    assert set(secrets) == {"HISTORY_DATABASE_URL", "HISTORY_MIGRATION_URL"}
+    assert set(secrets) == {
+        "HISTORY_DATABASE_URL",
+        "HISTORY_MIGRATION_URL",
+        "HISTORY_BACKUP_URL",
+    }
+    assert _identity(secrets["HISTORY_BACKUP_URL"]) == "history_reader"
     assert _identity(secrets["HISTORY_DATABASE_URL"]) == "history_writer"
     assert _identity(secrets["HISTORY_MIGRATION_URL"]) == "history_owner"
     # Repositório para o writer; ambiente `production` para o owner.
@@ -129,7 +134,7 @@ def test_passwords_never_appear_in_arguments_or_output(
     passwords = [_password(url) for url in gh.secrets().values()]
     shown = capsys.readouterr()
     everything = "\n".join([shown.out, shown.err, *lines, *(" ".join(a) for a, _ in gh.calls)])
-    assert len(passwords) == 2
+    assert len(passwords) == 3
     for password in passwords:
         assert len(password) >= 32
         assert password not in everything
@@ -206,7 +211,11 @@ def test_keeps_an_existing_production_environment(test_database: TestDatabase) -
     _run(test_database, gh)
 
     assert gh.commands("api -X") == []
-    assert set(gh.secrets()) == {"HISTORY_DATABASE_URL", "HISTORY_MIGRATION_URL"}
+    assert set(gh.secrets()) == {
+        "HISTORY_DATABASE_URL",
+        "HISTORY_MIGRATION_URL",
+        "HISTORY_BACKUP_URL",
+    }
 
 
 def test_github_failure_before_the_database_leaves_the_database_untouched(
@@ -312,7 +321,11 @@ def test_command_line_runs_provision_with_the_confirmation_flag(
     assert cli.main(["history", "provision", "--repo", REPO, "--yes"]) == 0
 
     output = capsys.readouterr()
-    assert set(gh.secrets()) == {"HISTORY_DATABASE_URL", "HISTORY_MIGRATION_URL"}
+    assert set(gh.secrets()) == {
+        "HISTORY_DATABASE_URL",
+        "HISTORY_MIGRATION_URL",
+        "HISTORY_BACKUP_URL",
+    }
     assert _password(test_database.admin_url) not in output.out + output.err
     assert "HISTORY_DATABASE_URL" in output.out
 

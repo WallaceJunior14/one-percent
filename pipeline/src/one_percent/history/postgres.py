@@ -33,6 +33,12 @@ from one_percent.history.schema import (
     summaries,
 )
 
+LEGACY_REVISIONS = frozenset({"0002"})
+"""Revisões anteriores ao código atual que ele ainda aceita, até a migração nova ser aplicada.
+
+Na 0002 não existe `observations.previous_date`: a coluna só é gravada nas revisões seguintes.
+"""
+
 
 class HistorySchemaError(RuntimeError):
     """O banco está numa versão do esquema diferente da que este código espera."""
@@ -64,13 +70,13 @@ class PostgresHistoryStore:
 
     def finish_run(self, run: RunStart, outcome: RunOutcome) -> None:
         with self._engine.begin() as connection:
-            self.check_schema(connection)
+            revision = self.check_schema(connection)
             run_id = _run_id(connection, run)
             if connection.scalar(
                 select(run_results.c.run_id).where(run_results.c.run_id == run_id)
             ):
                 return
-            _write_outcome(connection, run_id, outcome)
+            _write_outcome(connection, run_id, outcome, revision not in LEGACY_REVISIONS)
 
     def list_runs(self) -> tuple[StoredRun, ...]:
         query = (
@@ -115,10 +121,12 @@ class PostgresHistoryStore:
         return tuple(PublishedRef(*row) for row in rows)
 
     @staticmethod
-    def check_schema(connection: Connection) -> None:
+    def check_schema(connection: Connection) -> str:
+        """Devolve a revisão do banco; recusa as que o código não conhece."""
         found = connection.scalar(text("select version_num from alembic_version"))
-        if found != expected_revision():
+        if found != expected_revision() and found not in LEGACY_REVISIONS:
             raise HistorySchemaError(f"esquema na revisão {found}, esperada {expected_revision()}")
+        return str(found)
 
 
 def _run_id(connection: Connection, run: RunStart) -> int:
@@ -149,7 +157,9 @@ def _ids(connection: Connection, table: Any, key: str, values: list[str]) -> dic
     return {row[0]: int(row[1]) for row in rows}
 
 
-def _write_outcome(connection: Connection, run_id: int, outcome: RunOutcome) -> None:
+def _write_outcome(
+    connection: Connection, run_id: int, outcome: RunOutcome, has_previous_date: bool
+) -> None:
     decisions = sorted(outcome.decisions, key=lambda d: d.decision == "duplicate")
     day = outcome.day
 
@@ -173,7 +183,7 @@ def _write_outcome(connection: Connection, run_id: int, outcome: RunOutcome) -> 
         )
     content_ids = _ids(connection, item_contents, "content_hash", list(contents))
 
-    _write_observations(connection, run_id, decisions, content_ids)
+    _write_observations(connection, run_id, decisions, content_ids, has_previous_date)
 
     summary_ids = _insert_summaries(connection, run_id, outcome, item_ids)
 
@@ -282,6 +292,7 @@ def _write_observations(
     run_id: int,
     decisions: list[ItemDecision],
     content_ids: dict[str, int],
+    has_previous_date: bool,
 ) -> None:
     rows: dict[int, dict[str, Any]] = {}
     for d in decisions:
@@ -297,6 +308,9 @@ def _write_observations(
             related_content_id=related,
             position=d.position,
             score=d.score,
+            previous_date=d.previous_date,
         )
+        if not has_previous_date:
+            del rows[content_id]["previous_date"]
     if rows:
         connection.execute(pg_insert(observations).on_conflict_do_nothing(), list(rows.values()))

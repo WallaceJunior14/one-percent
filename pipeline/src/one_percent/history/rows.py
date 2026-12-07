@@ -7,6 +7,7 @@ cada execução, ficam na observação. Juntos, os dois reconstroem o item intei
 import hashlib
 import json
 from collections.abc import Mapping
+from datetime import date
 from typing import Any
 
 from one_percent.domain.models import ContentItem, ContentKind
@@ -55,6 +56,7 @@ def observation_values(
     related_content_id: int | None = None,
     position: int | None = None,
     score: float | None = None,
+    previous_date: date | None = None,
 ) -> dict[str, Any]:
     return {
         "run_id": run_id,
@@ -65,6 +67,7 @@ def observation_values(
         "score": score,
         "popularity": item.popularity,
         "coverage": item.coverage,
+        "previous_date": previous_date,
     }
 
 

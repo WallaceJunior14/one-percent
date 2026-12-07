@@ -166,6 +166,11 @@ observations = Table(
     Column("score", Float),
     Column("popularity", Integer),
     Column("coverage", Integer, nullable=False, server_default=text("1")),
+    Column(
+        "previous_date",
+        Date,
+        comment="para already_published: o dia do card anterior que casou com o item",
+    ),
     UniqueConstraint("run_id", "content_id"),
     CheckConstraint(_in("decision", DECISIONS), name="decision"),
     Index("ix_observations_content_id", "content_id"),

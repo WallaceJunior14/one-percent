@@ -21,7 +21,7 @@ git commit -m "feat: histórico de publicações (spec 003)"
 git push origin main
 ```
 
-**3. Criar as credenciais e os secrets.** Um comando só: cria as funções do banco, gera uma senha forte para cada uma, troca as senhas, cria o ambiente `production` (você como revisor obrigatório, só o branch `main`) e cadastra `HISTORY_DATABASE_URL` (repositório) e `HISTORY_MIGRATION_URL` (ambiente `production`). Ele mostra host, banco e repositório e pede confirmação; nenhuma senha é impressa ou gravada.
+**3. Criar as credenciais e os secrets.** Um comando só: cria as funções do banco, gera uma senha forte para cada uma, troca as senhas, cria o ambiente `production` (você como revisor obrigatório, só o branch `main`) e cadastra `HISTORY_DATABASE_URL` (escritor, repositório), `HISTORY_BACKUP_URL` (leitor, repositório) e `HISTORY_MIGRATION_URL` (dono, ambiente `production`). Ele mostra host, banco e repositório e pede confirmação; nenhuma senha é impressa ou gravada.
 
 ```powershell
 pipeline\.venv\Scripts\python.exe -m one_percent history provision --repo WallaceJunior14/one-percent --env-file .env.local --env-var DATABASE_URL_UNPOOLED
@@ -71,7 +71,7 @@ Remove-Item Env:HISTORY_DATABASE_URL
 
 ## Trocar as credenciais
 
-Rodar o `provision` de novo troca as senhas das três funções e substitui os dois secrets; a próxima execução já usa as novas. As senhas antigas deixam de funcionar na hora.
+Rodar o `provision` de novo troca as senhas das três funções e substitui os três secrets; a próxima execução já usa as novas. As senhas antigas deixam de funcionar na hora.
 
 ```powershell
 pipeline\.venv\Scripts\python.exe -m one_percent history provision --repo WallaceJunior14/one-percent --env-file .env.local --env-var DATABASE_URL_UNPOOLED
@@ -89,7 +89,7 @@ gh secret delete HISTORY_DATABASE_URL --repo WallaceJunior14/one-percent
 
 Nada a fazer na hora. O dia é publicado normalmente e a execução mostra o aviso `histórico indisponível, o dia segue sem ele`.
 
-Quando o banco voltar, o job `confirm` de cada execução roda `import-site`: ele grava os dias que o site ainda serve (os últimos 7, `content.retention_days`) e que o banco não tem, já confirmados. O que perdeu a janela de 7 dias só volta de um backup (Fase 4).
+Quando o banco voltar, o job `confirm` de cada execução roda `import-site`: ele grava os dias que o site ainda serve (os últimos 7, `content.retention_days`) e que o banco não tem, já confirmados. O que perdeu a janela de 7 dias só volta de um backup (seção "Backup").
 
 Para recuperar sem esperar a próxima execução:
 
@@ -98,4 +98,86 @@ $env:HISTORY_DATABASE_URL = (Select-String -Path .env.local -Pattern '^DATABASE_
 pipeline\.venv\Scripts\python.exe -m one_percent history import-site
 ```
 
-Plano gratuito cheio (1 GB): o Neon bloqueia novas escritas e mantém as leituras. O efeito é o mesmo de um banco fora do ar; veja o aviso de cota (Fase 4) e a nota de custo no plan da spec 003.
+Plano gratuito cheio (1 GB): o Neon bloqueia novas escritas e mantém as leituras. O efeito é o mesmo de um banco fora do ar; veja o aviso de cota (seção "Alertas") e a nota de custo no plan da spec 003.
+
+## Backup semanal (T341, T342)
+
+O workflow `db-backup.yml` roda aos domingos (05:41 UTC) e quando você pedir. Ele faz o dump com a credencial de **leitura** (`HISTORY_BACKUP_URL`), restaura numa cópia temporária do Postgres, confere as contagens de todas as tabelas e só então criptografa com `age` e guarda o arquivo `history-AAAAMMDD.dump.age` por 90 dias, como artefato da execução. O artefato fica num repositório público, mas só abre com a chave privada, que é só sua. Sem a chave, o backup não serve: por isso o passo 2 abaixo vem antes de tudo.
+
+Quem já rodou o `provision` antes da Fase 4 precisa rodá-lo de novo: ele cadastra o secret `HISTORY_BACKUP_URL` (troca as senhas, como sempre).
+
+### Configurar (uma vez, **autor**)
+
+**1. Gerar a chave.** Instale o `age` (`winget install FiloSottile.age`) e gere o par em uma pasta fora do repositório:
+
+```powershell
+New-Item -ItemType Directory -Force $HOME\age | Out-Null
+age-keygen -o $HOME\age\one-percent-backup.txt
+```
+
+O comando imprime `Public key: age1...`. Essa é a chave **pública**; o arquivo guarda a **privada** (linha `AGE-SECRET-KEY-...`).
+
+**2. Guardar a privada.** Copie o conteúdo inteiro de `one-percent-backup.txt` para o gerenciador de senhas (uma nota segura, "one-percent backup age key"). Confira que a cópia abre. Só depois apague o arquivo do disco:
+
+```powershell
+Remove-Item $HOME\age\one-percent-backup.txt
+```
+
+Se perder a privada, os backups existentes não abrem mais; gere outra chave e repita o passo 3.
+
+**3. Cadastrar a chave pública.** Cole a `age1...` quando o `gh` pedir (ela não é secreta, mas o workflow lê do secret):
+
+```powershell
+$env:GH_TOKEN = gh auth token --user WallaceJunior14
+gh secret set HISTORY_BACKUP_AGE_RECIPIENT --repo WallaceJunior14/one-percent
+```
+
+**4. Abrir um backup real.**
+
+```powershell
+gh workflow run db-backup.yml --repo WallaceJunior14/one-percent --ref main
+$id = gh run list --workflow db-backup.yml --repo WallaceJunior14/one-percent --limit 1 --json databaseId --jq ".[0].databaseId"
+gh run watch $id --repo WallaceJunior14/one-percent
+```
+
+Com a execução verde, baixe o artefato e abra com a chave privada (cole-a num arquivo temporário e apague depois):
+
+```powershell
+gh run download $id --repo WallaceJunior14/one-percent --name history-backup --dir $HOME\age\backup
+age --decrypt -i $HOME\age\one-percent-backup.txt -o $HOME\age\history.dump (Get-ChildItem $HOME\age\backup\*.age)
+```
+
+O dump abre com `pg_restore --list $HOME\age\history.dump` (traz o cliente do Postgres). Depois, apague a chave e as cópias da pasta `$HOME\age`. A T342 termina quando um backup real abriu assim.
+
+### Restaurar
+
+Crie um banco novo (Neon ou local), rode `pg_restore --no-owner --dbname <endereço> history.dump` e rode o `provision` apontando para ele (cria as funções e troca os secrets). As permissões são refeitas pela migração: aplique `db-migrate.yml` se o `alembic_version` do dump estiver atrás.
+
+## Limpeza dos dados brutos (T340)
+
+Os dados brutos (`item_contents`, `observations`, `summaries`) vencem em `history.raw_retention_days` (180 dias, mínimo 30 no próprio banco); o que um card publicado usa nunca é apagado. A limpeza é a função `purge_expired`, criada pela migração 0003, e **só o dono do banco pode executá-la**. Por isso ela não roda sozinha: o workflow `db-purge.yml` é manual, só no `main`, e usa o ambiente `production` (a credencial do dono, com a sua aprovação). O escritor do workflow diário, que processa conteúdo externo, não consegue apagar nada.
+
+```powershell
+gh workflow run db-backup.yml --repo WallaceJunior14/one-percent --ref main
+# espere ficar verde, depois:
+gh workflow run db-purge.yml --repo WallaceJunior14/one-percent --ref main
+```
+
+Aprove o job na aba **Actions**. A saída mostra quantas linhas foram apagadas. Com o volume estimado, a primeira limpeza útil só acontece depois de 180 dias de histórico; o aviso de cota (abaixo) diz quando adiantar.
+
+Aplique a migração 0003 antes (`db-migrate.yml`). Até lá o código continua gravando normalmente nas tabelas da revisão 0002, sem a data do card anterior.
+
+## Alertas (T343)
+
+O job `confirm` do workflow diário roda `history alerts` e mostra, como aviso amarelo na execução, quando:
+
+- o banco usa 80% ou mais da cota (`history.quota_mb` e `history.quota_alert_ratio` do `pipeline.yaml`; pelo tamanho do banco, `pg_database_size`);
+- uma fonte falhou em cada um dos 3 últimos dias coletados.
+
+O comando nunca falha a execução: se não conseguir verificar, ele mesmo vira um aviso. Para ver agora (use `--json` para a saída estruturada):
+
+```powershell
+pipeline\.venv\Scripts\python.exe -m one_percent history alerts
+```
+
+Cota perto do fim: reduza `history.raw_retention_days`, rode a limpeza acima ou passe ao plano pago do Neon.

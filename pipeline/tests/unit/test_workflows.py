@@ -167,7 +167,11 @@ def test_confirm_never_fails_the_daily_run() -> None:
     assert all("confirm" not in _needs(job) for job in workflow["jobs"].values())
     # Cada comando termina em `|| echo`, e `import-site` roda mesmo se `confirm` falhar.
     commands = [line for line in step["run"].splitlines() if "one_percent history" in line]
-    assert [c.split("history ")[1].split()[0] for c in commands] == ["confirm", "import-site"]
+    assert [c.split("history ")[1].split()[0] for c in commands] == [
+        "confirm",
+        "import-site",
+        "alerts",
+    ]
     assert all("|| echo" in c for c in commands)
 
 
@@ -195,3 +199,99 @@ def _needs(job: dict[str, Any]) -> list[str]:
 def test_fake_runs_are_not_confirmed_in_the_history() -> None:
     confirm = _load(DAILY)["jobs"]["confirm"]
     assert "!inputs.fake" in confirm["if"]
+
+
+BACKUP = WORKFLOWS / "db-backup.yml"
+PURGE = WORKFLOWS / "db-purge.yml"
+
+
+def _backup_job() -> dict[str, Any]:
+    [job] = _load(BACKUP)["jobs"].values()
+    return job
+
+
+def _step_index(job: dict[str, Any], needle: str) -> int:
+    matches = [i for i, step in enumerate(job["steps"]) if needle in yaml.dump(step)]
+    assert matches, f"nenhum passo menciona {needle}"
+    return matches[0]
+
+
+def test_backup_runs_weekly_and_on_demand_without_extra_permissions() -> None:
+    workflow = _load(BACKUP)
+
+    assert set(_triggers(workflow)) == {"schedule", "workflow_dispatch"}
+    assert workflow.get("permissions", {}) == {}
+    assert _backup_job()["permissions"] == {"contents": "read"}
+    steps = _backup_job()["steps"]
+    checkouts = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+    assert all(step["with"]["persist-credentials"] is False for step in checkouts)
+
+
+def test_backup_is_verified_before_upload() -> None:
+    job = _backup_job()
+    verify = job["steps"][_step_index(job, "pg_restore")]["run"]
+
+    # Restaura num Postgres temporário (service container) e confere as contagens.
+    assert "postgres" in job["services"]
+    assert "pg_dump" in verify
+    assert "127.0.0.1:54329" in verify
+    assert "count(*)" in verify
+    assert "exit 1" in verify or "exit $" in verify
+    assert (
+        _step_index(job, "pg_restore")
+        < _step_index(job, "age -r")
+        < _step_index(job, "upload-artifact")
+    )
+
+
+def test_backup_checks_every_table_of_the_schema() -> None:
+    from one_percent.history.schema import metadata
+
+    job = _backup_job()
+    script = job["steps"][_step_index(job, "pg_restore")]["run"]
+    match = re.search(r"TABLES=\"([^\"]+)\"", script)
+
+    assert match is not None
+    assert set(match.group(1).split()) == set(metadata.tables) | {"alembic_version"}
+
+
+def test_backup_is_encrypted_before_upload() -> None:
+    job = _backup_job()
+    encrypt = job["steps"][_step_index(job, "age -r")]
+    upload = job["steps"][_step_index(job, "upload-artifact")]
+
+    assert "HISTORY_BACKUP_AGE_RECIPIENT" in encrypt["env"]["AGE_RECIPIENT"]
+    assert "age -r" in encrypt["run"]
+    assert "rm -f" in encrypt["run"]  # o dump sem criptografia não sobra no disco
+    # Só o arquivo criptografado vai para o artefato, guardado por 90 dias.
+    assert upload["with"]["path"].endswith(".age")
+    assert upload["with"]["retention-days"] == 90
+    assert upload["with"]["if-no-files-found"] == "error"
+
+
+def test_backup_database_secret_is_scoped_to_one_step_and_never_traced() -> None:
+    workflow = _load(BACKUP)
+
+    assert "env" not in workflow
+    assert "env" not in _backup_job()
+    [step] = _steps_mentioning(workflow, "HISTORY_BACKUP_URL")
+    assert step["env"]["HISTORY_BACKUP_URL"] == "${{ secrets.HISTORY_BACKUP_URL }}"
+    scripts = _run_scripts(_backup_job())
+    assert "set -x" not in scripts
+    assert "set -euo pipefail" in step["run"]
+
+
+def test_purge_requires_production_environment_and_the_owner_credential() -> None:
+    workflow = _load(PURGE)
+
+    assert list(_triggers(workflow)) == ["workflow_dispatch"]
+    assert workflow.get("permissions", {}) == {}
+    [job] = workflow["jobs"].values()
+    assert job["environment"] == "production"
+    assert job["permissions"] == {"contents": "read"}
+    assert "refs/heads/main" in job["if"]
+    assert "pip install --require-hashes -r pipeline/requirements.lock" in _run_scripts(job)
+    [step] = _steps_mentioning(workflow, "HISTORY_MIGRATION_URL")
+    assert step["env"]["HISTORY_DATABASE_URL"] == "${{ secrets.HISTORY_MIGRATION_URL }}"
+    assert "history purge" in step["run"]
+    assert "env" not in job

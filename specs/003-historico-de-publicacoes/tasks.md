@@ -91,15 +91,17 @@ Até a T317, tudo roda com o Postgres local. O workflow diário só muda de comp
 
 ## Fase 4 — Backup, retenção e alertas
 
-- [ ] T340 `purge_expired` no banco e `history purge`
+- [x] T340 `purge_expired` no banco e `history purge`
   - Incluir na mesma migração: data do card anterior em `observations` (H4-1; hoje só existe na memória da execução). O código precisa aceitar a revisão anterior até a migração ser aplicada
   - Teste: `test_retention.py` — `deletes_only_expired_raw_data`, `keeps_source_of_published_cards`, `rejects_retention_below_30_days`
+  - Feito (2026-12-07): migração `0003` (`purge_expired` só para o dono, `observations.previous_date`), `history purge` e workflow manual `db-purge.yml` (ambiente `production`). O código aceita as revisões 0002 e 0003
   - Cobre: RNF-208, RNF-210
-- [ ] T341 Workflow `db-backup.yml`: dump, restauração num Postgres temporário, conferência, criptografia
+- [x] T341 Workflow `db-backup.yml`: dump, restauração num Postgres temporário, conferência, criptografia
   - Teste: `test_workflows.py` — `backup_is_verified_before_upload`, `backup_is_encrypted_before_upload`
+  - Feito (2026-12-07): `provision` também cadastra `HISTORY_BACKUP_URL` (leitor); quem já provisionou roda `provision` de novo. Falta o secret `HISTORY_BACKUP_AGE_RECIPIENT` (T342)
   - Cobre: RNF-206
 - [ ] T342 **[Autor]** Gerar a chave do backup, guardar a parte privada no gerenciador de senhas e abrir um backup real
-- [ ] T343 [P] Alertas de cota e de fonte com 3 falhas seguidas
+- [x] T343 [P] Alertas de cota e de fonte com 3 falhas seguidas
   - Teste: `test_alerts.py` — `warns_at_quota_ratio`, `warns_after_three_consecutive_failures`
   - Cobre: RNF-202
 
@@ -147,3 +149,4 @@ Até a T317, tudo roda com o Postgres local. O workflow diário só muda de comp
 | 2026-12-03 | Criação | Plan 003 aprovado |
 | 2026-12-03 | Fase 2 implementada (T320, T321, T323 a T325); T322 ganhou o comando `history provision` | Reduz a ativação a um comando do autor |
 | 2026-12-04 | Fase 3 implementada (T330 a T332) e T322 concluída; data do card repetido (H4-1) entra na migração da T340 | Evita uma migração em produção só para uma coluna |
+| 2026-12-07 | Fase 4 implementada (T340, T341, T343); T342 documentada, falta o autor; `purge` em workflow manual próprio, `provision` cadastra o secret do leitor | Só o dono pode apagar; o backup precisa de uma credencial de leitura |

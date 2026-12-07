@@ -13,10 +13,12 @@ from datetime import date, datetime
 from typing import Any
 
 from one_percent.config.settings import load_settings
+from one_percent.history.alerts import Alert, collect_alerts, format_warning
 from one_percent.history.confirm import LatestStatus, Waiting, confirm_latest
 from one_percent.history.postgres import PostgresHistoryStore
 from one_percent.history.provision import add_provision_parser, run_provision
 from one_percent.history.queries import published_day
+from one_percent.history.retention import purge_expired
 from one_percent.history.site import DEFAULT_SITE_URL, SiteClient, SiteReader, read_latest
 from one_percent.history.site_import import import_site
 from one_percent.publishing.day import local_date
@@ -57,6 +59,17 @@ def add_history_parser(commands: Any) -> None:
 
     day = sub.add_parser("day", help="imprime o JSON de um dia, como foi publicado")
     day.add_argument("date", type=date.fromisoformat, help="AAAA-MM-DD")
+
+    alerts = sub.add_parser(
+        "alerts", help="avisa quando o banco chega perto da cota ou uma fonte falha dias seguidos"
+    )
+    alerts.add_argument("--json", action="store_true")
+
+    purge = sub.add_parser(
+        "purge",
+        help="apaga o dado bruto vencido (`history.raw_retention_days`); só o dono do banco",
+    )
+    purge.add_argument("--json", action="store_true")
 
     add_provision_parser(sub)
 
@@ -150,10 +163,46 @@ def _day(args: argparse.Namespace, store: PostgresHistoryStore, environ: Mapping
     return EXIT_OK
 
 
+def _alerts(
+    args: argparse.Namespace, store: PostgresHistoryStore, environ: Mapping[str, str]
+) -> int:
+    """Nunca falha: se não conseguir verificar, isso também vira um aviso."""
+    try:
+        alerts = collect_alerts(store, load_settings().history)
+    except Exception as error:
+        logger.warning("alertas do histórico indisponíveis (%s)", type(error).__name__)
+        alerts = [Alert("unavailable", "Não foi possível verificar os alertas do histórico.")]
+    if args.json:
+        print(json.dumps({"alerts": [{"kind": a.kind, "message": a.message} for a in alerts]}))
+    else:
+        for alert in alerts:
+            print(format_warning(alert))
+    return EXIT_OK
+
+
+def _purge(
+    args: argparse.Namespace, store: PostgresHistoryStore, environ: Mapping[str, str]
+) -> int:
+    days = load_settings().history.raw_retention_days
+    report = purge_expired(store, days)
+    deleted = {
+        "observations": report.observations,
+        "summaries": report.summaries,
+        "item_contents": report.item_contents,
+    }
+    if args.json:
+        print(json.dumps({"retention_days": days, "deleted": deleted}))
+    else:
+        print(f"dados brutos com mais de {days} dias apagados: {deleted}")
+    return EXIT_OK
+
+
 _COMMANDS: dict[
     str, Callable[[argparse.Namespace, PostgresHistoryStore, Mapping[str, str]], int]
 ] = {
     "confirm": _confirm,
     "import-site": _import,
     "day": _day,
+    "purge": _purge,
+    "alerts": _alerts,
 }

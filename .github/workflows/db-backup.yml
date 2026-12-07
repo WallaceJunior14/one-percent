@@ -1,0 +1,124 @@
+name: DB backup
+
+# Backup semanal do histórico (spec 003, RNF-206). Faz o dump com a credencial de leitura
+# (`history_reader`), restaura num Postgres temporário, confere as contagens e só então
+# criptografa com `age` (chave pública) e guarda como artefato por 90 dias. A chave privada fica
+# com o autor; este workflow consegue criptografar, mas não abrir. Veja docs/ops/historico.md.
+on:
+  schedule:
+    - cron: "41 5 * * 0"
+  workflow_dispatch:
+
+# Sem permissões por padrão; o job declara só o que precisa.
+permissions: {}
+
+concurrency:
+  group: db-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    # Postgres temporário onde o dump é restaurado e conferido; some com o job.
+    services:
+      postgres:
+        image: postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      # O pg_dump precisa ser da mesma versão principal do servidor (18): usa a imagem do
+      # próprio Postgres em vez do cliente do runner. O endereço vai pela variável de ambiente,
+      # nunca nos argumentos, e o certificado do servidor é verificado.
+      - name: Dump, restore into a temporary Postgres and compare counts
+        env:
+          HISTORY_BACKUP_URL: ${{ secrets.HISTORY_BACKUP_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HISTORY_BACKUP_URL" ]; then
+            echo "::error::Secret HISTORY_BACKUP_URL não configurado. Veja docs/ops/historico.md."
+            exit 1
+          fi
+          IMAGE=postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+          RESTORE_URL=postgresql://postgres:postgres@127.0.0.1:54329/postgres
+          TABLES="alembic_version runs run_results source_failures items item_contents observations summaries days published_cards publications card_reviews"
+          WORK="$RUNNER_TEMP/backup"
+          mkdir -p "$WORK"
+
+          source_psql() {
+            docker run --rm -i --network host -e HISTORY_BACKUP_URL \
+              -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/ca.crt \
+              -v /etc/ssl/certs/ca-certificates.crt:/ca.crt:ro \
+              --entrypoint sh "$IMAGE" -c 'psql -X -At -v ON_ERROR_STOP=1 -F " " "$HISTORY_BACKUP_URL"'
+          }
+          restored_psql() {
+            docker run --rm -i --network host --entrypoint psql "$IMAGE" -X -At -v ON_ERROR_STOP=1 -F " " "$RESTORE_URL"
+          }
+          count_sql() {
+            for table in $TABLES; do echo "select '$table', count(*) from $table;"; done
+          }
+
+          # Linhas só entram (a retenção roda à parte, depois do backup): as contagens da cópia
+          # ficam entre as de antes e as de depois do dump.
+          count_sql | source_psql > "$WORK/before.txt"
+          docker run --rm --network host -e HISTORY_BACKUP_URL \
+            -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/ca.crt \
+            -v /etc/ssl/certs/ca-certificates.crt:/ca.crt:ro \
+            --entrypoint sh "$IMAGE" -c 'pg_dump --format=custom --no-owner --no-privileges "$HISTORY_BACKUP_URL"' \
+            > "$WORK/history.dump"
+          count_sql | source_psql > "$WORK/after.txt"
+
+          docker run --rm -i --network host --entrypoint pg_restore "$IMAGE" \
+            --exit-on-error --no-owner --dbname "$RESTORE_URL" < "$WORK/history.dump"
+          count_sql | restored_psql > "$WORK/restored.txt"
+
+          paste -d' ' "$WORK/before.txt" "$WORK/restored.txt" "$WORK/after.txt" | awk '
+            { if ($2 > $4 || $4 > $6) { printf "::error::A cópia de %s tem %s linhas (antes %s, depois %s).\n", $1, $4, $2, $6; bad = 1 } }
+            END { exit bad }' || exit 1
+          if [ "$(awk '$1 == "alembic_version" { print $2 }' "$WORK/restored.txt")" != "1" ]; then
+            echo "::error::A cópia restaurada não tem a versão do esquema."
+            exit 1
+          fi
+          echo "Cópia restaurada e conferida ($(wc -l < "$WORK/restored.txt") tabelas)."
+
+      # Só depois da conferência: o dump sem criptografia é apagado e o artefato leva apenas o
+      # arquivo `.age`.
+      - name: Encrypt with age
+        env:
+          AGE_RECIPIENT: ${{ secrets.HISTORY_BACKUP_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          case "$AGE_RECIPIENT" in
+            age1*) ;;
+            *)
+              echo "::error::Secret HISTORY_BACKUP_AGE_RECIPIENT ausente ou inválido (deve começar com age1). Veja docs/ops/historico.md."
+              exit 1
+              ;;
+          esac
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends age
+          WORK="$RUNNER_TEMP/backup"
+          age -r "$AGE_RECIPIENT" -o "$WORK/history-$(date -u +%Y%m%d).dump.age" "$WORK/history.dump"
+          rm -f "$WORK/history.dump" "$WORK"/*.txt
+          ls -l "$WORK"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: history-backup
+          path: ${{ runner.temp }}/backup/*.age
+          retention-days: 90
+          if-no-files-found: error
