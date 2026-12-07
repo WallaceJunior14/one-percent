@@ -1,8 +1,12 @@
 """Consultas do mantenedor ao histórico (só leitura)."""
 
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import ARRAY, BigInteger, Date, bindparam, select, text
 
 from one_percent.history.postgres import PostgresHistoryStore
 from one_percent.history.schema import days, publications
@@ -23,3 +27,181 @@ def published_day(store: PostgresHistoryStore, content_date: date) -> str | None
     with store.engine.connect() as connection:
         store.check_schema(connection)
         return connection.scalar(query)
+
+
+@dataclass(frozen=True)
+class FailureRecord:
+    external_id: str
+    content_date: date
+    reason: str
+    attempts: int
+
+
+@dataclass(frozen=True)
+class SourceHealth:
+    source_id: str
+    consecutive_days: int
+    """Dias seguidos, até o último dia coletado, em que a fonte falhou; 0 se esse dia deu certo."""
+    total_failures: int
+    failures: tuple[FailureRecord, ...]
+    """Do mais recente ao mais antigo."""
+
+
+_FAILURES = text(
+    """
+    select sf.source_id, r.external_id, r.content_date, sf.reason, sf.attempts
+    from source_failures sf
+    join runs r on r.id = sf.run_id
+    where r.content_date >= :since
+    order by r.content_date desc, r.started_at desc, r.id desc, sf.id desc
+    """
+).bindparams(bindparam("since", type_=Date))
+
+_COLLECTED_DAYS = text(
+    """
+    select distinct on (r.content_date) r.content_date, r.id
+    from runs r
+    join run_results rr on rr.run_id = r.id
+    where rr.status in ('generated', 'not_published') and r.content_date >= :since
+    order by r.content_date desc, r.started_at desc, r.id desc
+    """
+).bindparams(bindparam("since", type_=Date))
+
+_FAILED_BY_RUN = text(
+    "select run_id, source_id from source_failures where run_id = any(:run_ids)"
+).bindparams(bindparam("run_ids", type_=ARRAY(BigInteger)))
+
+
+def source_health(store: PostgresHistoryStore, since: date) -> list[SourceHealth]:
+    """Falhas por fonte desde `since`: em quais execuções, por quê e há quantos dias seguidos.
+
+    A sequência conta o último registro de cada dia coletado (repetir o dia não soma) e ignora
+    execuções puladas ou que falharam antes de coletar.
+    """
+    with store.engine.connect() as connection:
+        store.check_schema(connection)
+        failures = connection.execute(_FAILURES, {"since": since}).all()
+        collected = connection.execute(_COLLECTED_DAYS, {"since": since}).all()
+        failed_by_run: dict[int, set[str]] = defaultdict(set)
+        if collected:
+            rows = connection.execute(_FAILED_BY_RUN, {"run_ids": [row.id for row in collected]})
+            for row in rows:
+                failed_by_run[row.run_id].add(row.source_id)
+    records: dict[str, list[FailureRecord]] = defaultdict(list)
+    for row in failures:
+        records[row.source_id].append(
+            FailureRecord(row.external_id, row.content_date, row.reason, row.attempts)
+        )
+    return [
+        SourceHealth(
+            source_id,
+            _streak(source_id, [failed_by_run[row.id] for row in collected]),
+            len(entries),
+            tuple(entries),
+        )
+        for source_id, entries in sorted(records.items())
+    ]
+
+
+def _streak(source_id: str, failed_per_day: list[set[str]]) -> int:
+    """`failed_per_day` vem do dia mais recente ao mais antigo."""
+    count = 0
+    for failed in failed_per_day:
+        if source_id not in failed:
+            break
+        count += 1
+    return count
+
+
+@dataclass(frozen=True)
+class DayOperation:
+    content_date: date
+    external_id: str
+    status: str
+    reason: str | None
+    runs: int
+    """Quantas execuções o dia teve; o resumo é da última que não foi pulada."""
+    collected_by_source: dict[str, int]
+    discarded_by_reason: dict[str, int]
+    cards_by_area: dict[str, int]
+    shortened: int
+    alerts: tuple[str, ...]
+    cost_usd: float | None
+
+
+_DAY_RUNS = text(
+    """
+    select distinct on (r.content_date)
+        r.content_date, r.id, r.external_id, rr.status, rr.reason,
+        coalesce(rr.shortened_count, 0) as shortened, rr.alerts, rr.cost_usd,
+        count(*) over (partition by r.content_date) as runs
+    from runs r
+    join run_results rr on rr.run_id = r.id
+    where r.content_date between :first and :last
+    order by r.content_date, (rr.status = 'skipped'), r.started_at desc, r.id desc
+    """
+).bindparams(bindparam("first", type_=Date), bindparam("last", type_=Date))
+
+_COLLECTED = text(
+    """
+    select o.run_id, ic.source_id as key, count(*) as total
+    from observations o join item_contents ic on ic.id = o.content_id
+    where o.run_id = any(:run_ids)
+    group by o.run_id, ic.source_id
+    """
+).bindparams(bindparam("run_ids", type_=ARRAY(BigInteger)))
+
+_DISCARDED = text(
+    """
+    select run_id, decision as key, count(*) as total
+    from observations
+    where run_id = any(:run_ids) and decision <> 'card'
+    group by run_id, decision
+    """
+).bindparams(bindparam("run_ids", type_=ARRAY(BigInteger)))
+
+_CARDS = text(
+    """
+    select d.run_id, pc.area_id as key, count(*) as total
+    from days d join published_cards pc on pc.day_id = d.id
+    where d.run_id = any(:run_ids)
+    group by d.run_id, pc.area_id
+    """
+).bindparams(bindparam("run_ids", type_=ARRAY(BigInteger)))
+
+
+def operation_by_day(store: PostgresHistoryStore, first: date, last: date) -> list[DayOperation]:
+    """Resumo da operação, por dia, de `first` a `last`: itens coletados por fonte, descartes
+    por motivo, cards por área, encurtamentos e alertas da última execução do dia."""
+    with store.engine.connect() as connection:
+        store.check_schema(connection)
+        day_runs = connection.execute(_DAY_RUNS, {"first": first, "last": last}).all()
+        params = {"run_ids": [row.id for row in day_runs]}
+        grouped = [
+            _counts(connection.execute(query, params).all())
+            for query in (_COLLECTED, _DISCARDED, _CARDS)
+        ]
+    collected, discarded, cards = grouped
+    return [
+        DayOperation(
+            content_date=row.content_date,
+            external_id=row.external_id,
+            status=row.status,
+            reason=row.reason,
+            runs=row.runs,
+            collected_by_source=collected[row.id],
+            discarded_by_reason=discarded[row.id],
+            cards_by_area=cards[row.id],
+            shortened=row.shortened,
+            alerts=tuple(row.alerts),
+            cost_usd=None if row.cost_usd is None else float(row.cost_usd),
+        )
+        for row in day_runs
+    ]
+
+
+def _counts(rows: Sequence[Any]) -> defaultdict[int, dict[str, int]]:
+    counts: defaultdict[int, dict[str, int]] = defaultdict(dict)
+    for row in rows:
+        counts[row.run_id][row.key] = row.total
+    return counts

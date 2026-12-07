@@ -139,8 +139,17 @@ def estimate_cost(input_tokens: int, output_tokens: int, price: PriceSettings) -
     return (input_tokens * price.input + output_tokens * price.output) / 1_000_000
 
 
-def check_budget(cost_usd: float, budget: BudgetSettings) -> None:
-    projected = cost_usd * DAYS_PER_MONTH
+def check_budget(
+    cost_usd: float,
+    budget: BudgetSettings,
+    month_projection: Callable[[float], float | None] | None = None,
+) -> None:
+    """Avisa quando o mês projetado passa do limite.
+
+    `month_projection` recebe o custo desta execução e devolve a projeção do mês feita com o
+    histórico; sem ela, ou se falhar ou devolver None, vale a regra da spec 002 (custo x 30).
+    """
+    projected = _month_projection(cost_usd, month_projection)
     limit = budget.monthly_usd * budget.alert_ratio
     logger.info("custo estimado: US$ %.4f (projeção mensal US$ %.2f; orçamento US$ %.2f)",
                 cost_usd, projected, budget.monthly_usd)  # fmt: skip
@@ -153,6 +162,20 @@ def check_budget(cost_usd: float, budget: BudgetSettings) -> None:
         if os.environ.get("GITHUB_ACTIONS") == "true":
             # Só esta linha vira anotação no resumo da execução; o log comum passa despercebido.
             print(f"::warning::{message}", flush=True)
+
+
+def _month_projection(
+    cost_usd: float, month_projection: Callable[[float], float | None] | None
+) -> float:
+    if month_projection is not None:
+        try:
+            projected = month_projection(cost_usd)
+        except Exception as error:
+            logger.warning("projeção do mês pelo histórico indisponível (%s)", type(error).__name__)
+        else:
+            if projected is not None:
+                return projected
+    return cost_usd * DAYS_PER_MONTH
 
 
 def _describe(issue: ErrorDetails) -> str:
@@ -171,7 +194,9 @@ class AnthropicSummarizer:
         poll_interval_seconds: float = POLL_INTERVAL_SECONDS,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        month_projection: Callable[[float], float | None] | None = None,
     ) -> None:
+        self._month_projection = month_projection
         self._client = client
         self._llm = settings.llm
         self._budget = settings.budget
@@ -302,7 +327,7 @@ class AnthropicSummarizer:
             logger.info("textos encurtados por campo: %s", dict(shortened.most_common()))
         logger.info("tokens: %d de entrada, %d de saída", input_tokens, output_tokens)
         cost = estimate_cost(input_tokens, output_tokens, self._llm.price_per_mtok)
-        check_budget(cost, self._budget)
+        check_budget(cost, self._budget, self._month_projection)
         return SummaryBatch(
             summaries,
             shortened_fields=sum(shortened.values()),

@@ -181,3 +181,23 @@ pipeline\.venv\Scripts\python.exe -m one_percent history alerts
 ```
 
 Cota perto do fim: reduza `history.raw_retention_days`, rode a limpeza acima ou passe ao plano pago do Neon.
+
+## Consultas do mantenedor (T350 a T353)
+
+Todas são só leitura (funcionam com a credencial `history_reader`) e aceitam `--json`. Defina `HISTORY_DATABASE_URL` com o endereço do banco e rode da pasta `pipeline`:
+
+```powershell
+.venv\Scripts\python.exe -m one_percent history cost [--month AAAA-MM]
+.venv\Scripts\python.exe -m one_percent history sources [--days 30]
+.venv\Scripts\python.exe -m one_percent history ops [--from AAAA-MM-DD] [--to AAAA-MM-DD]
+.venv\Scripts\python.exe -m one_percent history search "termo" [--from ..] [--to ..] [--area ..] [--subarea ..] [--source ..] [--type news|paper] [--decision ..] [--status published|discarded]
+.venv\Scripts\python.exe -m one_percent history export --out pasta   # um <tabela>.jsonl por tabela
+.venv\Scripts\python.exe -m one_percent history export --table days > days.jsonl
+```
+
+- **`cost`**: soma o custo estimado de todas as execuções do mês (publicadas, repetidas e as que falharam) e os tokens, compara com `budget.monthly_usd` e projeta os dias restantes (acumulado + média por dia com execução x dias que faltam). Com menos de `budget.projection_min_days` dias com execução no mês, não há projeção (`"projection": "insufficient_history"`). Execuções com custo desconhecido ficam fora da soma e são contadas em `unknown_cost_runs`. O alerta de orçamento do `run` usa a mesma conta (acumulado do mês mais esta execução); sem banco ou sem histórico suficiente, vale a regra da spec 002 (custo desta execução x 30).
+- **`sources`**: por fonte, as execuções em que falhou (data, motivo, tentativas) e há quantos dias coletados seguidos falha (repetir o dia não soma; execuções puladas não contam).
+- **`ops`**: por dia, da última execução não pulada: itens coletados por fonte, descartes por motivo, cards por área, encurtamentos, alertas e custo.
+- **`search`**: busca no título e no resumo. Cards publicados (confirmados) usam o índice de texto em português; itens coletados que não viraram card usam a configuração `simple`. O termo é opcional; sem ele, só os filtros valem. `--decision card` ou `--status published` limitam aos cards.
+- **`export`**: JSON Lines (uma linha por registro; datas em ISO 8601, custo como texto decimal). As tabelas não guardam segredos. Para restaurar o banco use o backup (`pg_dump`); o export serve para ler o histórico sem depender do serviço.
+

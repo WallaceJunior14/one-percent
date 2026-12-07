@@ -323,6 +323,44 @@ def test_warns_when_projected_cost_exceeds_budget(caplog: pytest.LogCaptureFixtu
     assert "US$ 0.90" in caplog.text
 
 
+def test_budget_alert_uses_the_month_projection_when_available(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    items = [make_item(), make_item()]
+    results = [_succeeded(card_id(item), VALID_NEWS) for item in items]
+    asked: list[float] = []
+
+    def projection(cost: float) -> float | None:
+        asked.append(cost)
+        return 90.0
+
+    with caplog.at_level(logging.WARNING):
+        # Pelo custo de uma execução x 30 seriam US$ 0,90, abaixo do limite.
+        _summarizer(
+            FakeBatches(results), _priced(monthly_usd=100), month_projection=projection
+        ).summarize(items)
+
+    assert asked == [pytest.approx(0.03)]
+    assert "US$ 90.00" in caplog.text
+
+
+def test_budget_alert_falls_back_when_the_month_projection_fails(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    items = [make_item(), make_item()]
+    results = [_succeeded(card_id(item), VALID_NEWS) for item in items]
+
+    def projection(cost: float) -> float | None:
+        raise RuntimeError("banco fora do ar")
+
+    with caplog.at_level(logging.WARNING):
+        _summarizer(
+            FakeBatches(results), _priced(monthly_usd=1), month_projection=projection
+        ).summarize(items)
+
+    assert "US$ 0.90" in caplog.text
+
+
 def test_no_budget_warning_within_limit(caplog: pytest.LogCaptureFixture) -> None:
     items = [make_item(), make_item()]
     results = [_succeeded(card_id(item), VALID_NEWS) for item in items]

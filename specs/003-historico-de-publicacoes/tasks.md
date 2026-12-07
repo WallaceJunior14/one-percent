@@ -107,16 +107,18 @@ Até a T317, tudo roda com o Postgres local. O workflow diário só muda de comp
 
 ## Fase 5 — Custo, fontes e busca (H3, H7)
 
-- [ ] T350 Custo do mês e projeção; o alerta de orçamento passa a usar o acumulado
+- [x] T350 Custo do mês e projeção; o alerta de orçamento passa a usar o acumulado
   - Teste: `test_budget.py` — `sums_failed_and_repeated_runs`, `projects_remaining_days`, `falls_back_without_enough_history`, `counts_runs_with_unknown_cost`
   - Cobre: H3-1, H3-2
-- [ ] T351 [P] `history sources` e `history ops`
+  - Feito (2026-12-07): `history cost`; o `run` passa a projetar o mês com o acumulado do histórico (`history/budget.py`), com a regra da spec 002 como reserva
+- [x] T351 [P] `history sources` e `history ops`
   - Teste: `test_queries.py` — `counts_consecutive_source_failures`, `summarizes_operation_by_day`
   - Cobre: H3-3, H3-4, RF-206, RF-208
-- [ ] T352 [P] `history search`, com filtros
+- [x] T352 [P] `history search`, com filtros
   - Teste: `test_search.py` — `finds_cards_and_collected_items`, `applies_each_filter`
   - Cobre: H7-1, H7-2, RF-213
-- [ ] T353 [P] `history export` em JSONL
+  - Feito (2026-12-07): cards pelo índice GIN existente; itens coletados (`simple`) sem índice próprio, por falta de migração (ver relatório)
+- [x] T353 [P] `history export` em JSONL
   - Teste: `test_export.py` — `exports_every_table_as_json_lines`
   - Cobre: RF-214
 
@@ -150,3 +152,4 @@ Até a T317, tudo roda com o Postgres local. O workflow diário só muda de comp
 | 2026-12-03 | Fase 2 implementada (T320, T321, T323 a T325); T322 ganhou o comando `history provision` | Reduz a ativação a um comando do autor |
 | 2026-12-04 | Fase 3 implementada (T330 a T332) e T322 concluída; data do card repetido (H4-1) entra na migração da T340 | Evita uma migração em produção só para uma coluna |
 | 2026-12-07 | Fase 4 implementada (T340, T341, T343); T342 documentada, falta o autor; `purge` em workflow manual próprio, `provision` cadastra o secret do leitor | Só o dono pode apagar; o backup precisa de uma credencial de leitura |
+| 2026-12-07 | Fase 5 implementada (T350 a T353); alerta de orçamento usa o acumulado do mês | Custo real medido pelo histórico |

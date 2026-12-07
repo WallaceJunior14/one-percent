@@ -1,10 +1,16 @@
 import hashlib
-from datetime import date
+import json
+from datetime import date, timedelta
 from pathlib import Path
 
+import pytest
+
+from one_percent import cli
 from one_percent.history.confirm import confirm_hash
 from one_percent.history.postgres import PostgresHistoryStore
-from one_percent.history.queries import published_day
+from one_percent.history.queries import operation_by_day, published_day, source_health
+from one_percent.history.records import RunOutcome, RunStart
+from one_percent.sources.collect import SourceFailure
 from tests.integration.history.conftest import TestDatabase
 from tests.integration.history.published import publish_day
 
@@ -48,3 +54,85 @@ def test_ignores_days_that_were_never_confirmed(
 
     assert published_day(store, DAY) is None
     assert published_day(store, date(2020, 1, 1)) is None
+
+
+def _record(
+    store: PostgresHistoryStore,
+    day: int,
+    failed: dict[str, str] | None = None,
+    external_id: str | None = None,
+    status: str = "generated",
+) -> None:
+    run = RunStart(external_id or f"run-{day}", "schedule", DAY + timedelta(days=day), "0.1.0")
+    failures = tuple(SourceFailure(source, reason, 3) for source, reason in (failed or {}).items())
+    store.finish_run(run, RunOutcome(status=status, source_failures=failures))  # type: ignore[arg-type]
+
+
+def test_counts_consecutive_source_failures(writer_url: str) -> None:
+    store = PostgresHistoryStore(writer_url)
+    _record(store, 0, {"arxiv": "timeout", "gap": "http 500"})
+    _record(store, 1, {"gap": "http 500"})
+    _record(store, 2, {"arxiv": "timeout"})
+    _record(store, 3, {"arxiv": "http 503"}, external_id="run-3a")
+    _record(store, 3, {"arxiv": "http 503"}, external_id="run-3b")  # repetição não soma
+    _record(store, 4, status="skipped")  # puladas não contam
+
+    health = {entry.source_id: entry for entry in source_health(store, since=DAY)}
+
+    assert health["arxiv"].consecutive_days == 2
+    assert health["gap"].consecutive_days == 0
+    assert health["arxiv"].total_failures == 4
+    latest = health["arxiv"].failures[0]
+    assert (latest.external_id, latest.content_date, latest.reason) == (
+        "run-3b",
+        DAY + timedelta(days=3),
+        "http 503",
+    )
+    assert health["gap"].failures[-1].attempts == 3
+
+
+def test_summarizes_operation_by_day(
+    migrated_database: TestDatabase, writer_url: str, tmp_path: Path
+) -> None:
+    store = PostgresHistoryStore(writer_url)
+    published = publish_day(store, tmp_path / "a", "run-1")
+    publish_day(store, tmp_path / "b", "run-2", days=1)
+
+    summary = operation_by_day(store, DAY, DAY + timedelta(days=1))
+
+    assert [day.content_date for day in summary] == [DAY, DAY + timedelta(days=1)]
+    first = summary[0]
+    assert first.external_id == "run-1"
+    assert first.status == "generated"
+    assert sum(first.collected_by_source.values()) > 0
+    assert "card" not in first.discarded_by_reason
+    assert sum(first.cards_by_area.values()) == len(json.loads(published)["cards"])
+    assert first.shortened >= 0
+    assert first.alerts == ()
+
+
+def test_sources_and_ops_commands_print_json(
+    writer_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store = PostgresHistoryStore(writer_url)
+    _record(store, 0, {"arxiv": "timeout"})
+    publish_day(store, tmp_path, "run-pub", days=1)
+    monkeypatch.setenv("HISTORY_DATABASE_URL", writer_url)
+    window = ["--today", "2026-11-02"]
+
+    assert cli.main(["history", "sources", "--json", *window]) == 0
+    [entry] = json.loads(capsys.readouterr().out)["sources"]
+    assert entry["source_id"] == "arxiv"
+    assert entry["failures"][0]["content_date"] == "2026-11-01"
+
+    assert cli.main(["history", "ops", "--json", "--from", "2026-11-01", *window]) == 0
+    days = json.loads(capsys.readouterr().out)["days"]
+    assert [day["content_date"] for day in days] == ["2026-11-01", "2026-11-02"]
+
+    assert cli.main(["history", "sources", *window]) == 0
+    assert "arxiv" in capsys.readouterr().out
+    assert cli.main(["history", "ops", *window]) == 0
+    assert "2026-11-02" in capsys.readouterr().out

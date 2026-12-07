@@ -5,7 +5,7 @@ import json
 import logging
 import os
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -23,9 +23,10 @@ from one_percent.config.settings import (
     load_settings,
 )
 from one_percent.contract import ContractViolationError
+from one_percent.history.budget import month_projection
 from one_percent.history.cli import add_history_parser, run_history
 from one_percent.history.guard import GuardedHistoryStore
-from one_percent.history.postgres import PostgresHistoryStore
+from one_percent.history.postgres import PostgresHistoryStore, StoreTimeouts
 from one_percent.history.records import RunOutcome, RunStart
 from one_percent.history.store import HistoryStore, NullHistoryStore
 from one_percent.pipeline import run_pipeline
@@ -58,7 +59,29 @@ def make_arxiv_interval() -> float:
 def make_summarizer(args: argparse.Namespace, settings: PipelineSettings) -> Summarizer:
     if args.fake:
         return FakeSummarizer(settings.content.quiz.distractors)
-    return AnthropicSummarizer(anthropic.Anthropic(), settings, max_items=args.limit)
+    return AnthropicSummarizer(
+        anthropic.Anthropic(),
+        settings,
+        max_items=args.limit,
+        month_projection=make_month_projection(args, settings),
+    )
+
+
+def make_month_projection(
+    args: argparse.Namespace, settings: PipelineSettings
+) -> Callable[[float], float | None] | None:
+    """Alerta de orçamento com o custo acumulado do mês; sem histórico configurado, None.
+
+    Leitura curta (5 s para conectar, 15 s no total): se o banco não responde, o alerta usa a
+    regra da spec 002.
+    """
+    url = os.environ.get("HISTORY_DATABASE_URL")
+    if not url:
+        return None
+    now: datetime = args.now or datetime.now(UTC)
+    today = local_date(now, settings.content.zone)
+    store = PostgresHistoryStore(url, StoreTimeouts(connect_seconds=5, total_seconds=15))
+    return month_projection(store, today, settings.budget)
 
 
 def make_history_store(args: argparse.Namespace) -> HistoryStore:

@@ -1,5 +1,6 @@
 """Gera e grava um dia de verdade, como o job diário, para os testes de confirmação e consulta."""
 
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -17,13 +18,22 @@ from tests.fake_sources import FakeSource, sources_covering_all_areas
 CONFIG = load_config()
 
 
-def publish_day(store: PostgresHistoryStore, out: Path, external_id: str, days: int = 0) -> bytes:
-    """Roda o pipeline (resumos falsos), grava no histórico e devolve o `latest.json` publicado."""
+def publish_day(
+    store: PostgresHistoryStore,
+    out: Path,
+    external_id: str,
+    days: int = 0,
+    extra_sources: Sequence[FakeSource] = (),
+) -> bytes:
+    """Roda o pipeline (resumos falsos), grava no histórico e devolve o `latest.json` publicado.
+
+    `extra_sources` entram com datas relativas a `NOW`, como as demais.
+    """
     now = NOW + timedelta(days=days)
     report = run_pipeline(
         CONFIG,
         PipelineSettings(),
-        _sources_at(now),
+        _sources_at(now, extra_sources),
         FakeSummarizer(),
         now,
         out,
@@ -49,7 +59,7 @@ class FakeSite:
         return self.files.get(path)
 
 
-def _sources_at(now: datetime) -> list[FakeSource]:
+def _sources_at(now: datetime, extra: Sequence[FakeSource] = ()) -> list[FakeSource]:
     """Fontes cujos itens saíram de 1 a 3 h antes de `now`, para a janela de cada dia."""
     shift = now - NOW
     return [
@@ -57,7 +67,7 @@ def _sources_at(now: datetime) -> list[FakeSource]:
             source.id,
             [replace(item, published_at=item.published_at + shift) for item in source.fetch(NOW)],
         )
-        for source in sources_covering_all_areas(CONFIG)
+        for source in [*sources_covering_all_areas(CONFIG), *extra]
     ]
 
 

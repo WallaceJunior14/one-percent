@@ -18,6 +18,7 @@ from one_percent.history.confirm import LatestStatus, Waiting, confirm_latest
 from one_percent.history.postgres import PostgresHistoryStore
 from one_percent.history.provision import add_provision_parser, run_provision
 from one_percent.history.queries import published_day
+from one_percent.history.report_commands import REPORT_COMMANDS, add_report_parsers
 from one_percent.history.retention import purge_expired
 from one_percent.history.site import DEFAULT_SITE_URL, SiteClient, SiteReader, read_latest
 from one_percent.history.site_import import import_site
@@ -71,6 +72,7 @@ def add_history_parser(commands: Any) -> None:
     )
     purge.add_argument("--json", action="store_true")
 
+    add_report_parsers(sub)
     add_provision_parser(sub)
 
 
@@ -205,4 +207,5 @@ _COMMANDS: dict[
     "day": _day,
     "purge": _purge,
     "alerts": _alerts,
+    **REPORT_COMMANDS,
 }
