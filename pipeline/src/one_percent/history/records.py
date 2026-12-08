@@ -31,6 +31,8 @@ class RunStart:
     content_date: date
     pipeline_version: str
     params: Mapping[str, Any] = field(default_factory=dict)
+    origin_external_id: str | None = None
+    """Para um reprocessamento: a execução cujos itens guardados foram reusados."""
 
 
 @dataclass(frozen=True)

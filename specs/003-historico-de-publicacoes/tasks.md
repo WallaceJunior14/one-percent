@@ -124,18 +124,21 @@ Até a T317, tudo roda com o Postgres local. O workflow diário só muda de comp
 
 ## Fase 6 — Reprocessar e avaliar (H5, H6)
 
-- [ ] T360 `reprocess RUN`: nova versão a partir dos itens guardados, com a data de referência original
+- [x] T360 `reprocess RUN`: nova versão a partir dos itens guardados, com a data de referência original
   - Teste: `test_reprocess.py` — `does_not_call_sources`, `keeps_original_version`, `uses_original_reference_date`, `cost_counts_in_month`, `stored_items_are_sent_as_untrusted_content`
   - Cobre: H5-1, H5-4, H5-5, RF-210
-- [ ] T361 `history versions`: cards e custo lado a lado
+  - Feito (2026-12-07): comando `reprocess RUN` (`external_id`); a nova execução guarda `origin_run_id`; `history sources` e `history ops` ignoram reprocessamentos; o custo entra no mês da data do dia reprocessado
+- [x] T361 `history versions`: cards e custo lado a lado
   - Teste: `test_queries.py` — `compares_versions_of_a_day`
   - Cobre: H5-2, RF-208
-- [ ] T362 Entrada `republish_run` no workflow: só o dia atual, com validação e mínimo
+- [x] T362 Entrada `republish_run` no workflow: só o dia atual, com validação e mínimo
   - Teste: `test_republish.py` — `rejects_past_day`, `applies_minimum_rule`, `does_not_call_the_llm`
   - Cobre: H5-3
-- [ ] T363 `history sample` e `history review`; `docs/ops/medicao-mvp.md` passa a apontar para eles
+  - Feito (2026-12-07): comando `republish RUN` e passo próprio no workflow (sem a chave da API); `workflow_dispatch` com `republish_run`
+- [x] T363 `history sample` e `history review`; `docs/ops/medicao-mvp.md` passa a apontar para eles
   - Teste: `test_reviews.py` — `links_review_to_model`, `reports_rate_by_week_and_model`, `sample_is_varied_and_unreviewed`
   - Cobre: H6-1, H6-2, H6-3, RF-212
+  - Feito (2026-12-07): sem migração: `history_writer` já tem INSERT em `card_reviews` (teste em `test_permissions.py`); o modelo vem do resumo do card, sem coluna nova
 
 ## Fase final — Qualidade
 
@@ -153,3 +156,4 @@ Até a T317, tudo roda com o Postgres local. O workflow diário só muda de comp
 | 2026-12-04 | Fase 3 implementada (T330 a T332) e T322 concluída; data do card repetido (H4-1) entra na migração da T340 | Evita uma migração em produção só para uma coluna |
 | 2026-12-07 | Fase 4 implementada (T340, T341, T343); T342 documentada, falta o autor; `purge` em workflow manual próprio, `provision` cadastra o secret do leitor | Só o dono pode apagar; o backup precisa de uma credencial de leitura |
 | 2026-12-07 | Fase 5 implementada (T350 a T353); alerta de orçamento usa o acumulado do mês | Custo real medido pelo histórico |
+| 2026-12-07 | Fase 6 implementada (T360 a T363); `history review` grava com a credencial `history_writer` | Reprocessar e avaliar sem nova migração |

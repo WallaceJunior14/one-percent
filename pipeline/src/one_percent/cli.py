@@ -29,8 +29,11 @@ from one_percent.history.guard import GuardedHistoryStore
 from one_percent.history.postgres import PostgresHistoryStore, StoreTimeouts
 from one_percent.history.records import RunOutcome, RunStart
 from one_percent.history.store import HistoryStore, NullHistoryStore
+from one_percent.history.stored_run import StoredRunError, load_stored_day, load_stored_items
 from one_percent.pipeline import run_pipeline
 from one_percent.publishing.day import local_date
+from one_percent.reprocess import reprocess_stored
+from one_percent.republish import PastDayError, republish_day
 from one_percent.sources.arxiv import MIN_INTERVAL_SECONDS
 from one_percent.sources.collect import build_sources
 from one_percent.summarizer import Summarizer, SummarizerError
@@ -156,6 +159,26 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="não faz nada se o latest.json já for do dia de hoje (para agendamentos repetidos)",
     )
     run.add_argument("--now", type=datetime.fromisoformat, help=argparse.SUPPRESS)
+    reprocess = commands.add_parser(
+        "reprocess",
+        help="refaz os cards de um dia a partir dos itens guardados (nova versão, sem publicar)",
+    )
+    reprocess.add_argument("run", help="`external_id` da execução (veja `history ops`)")
+    reprocess.add_argument("--settings", type=Path, default=DEFAULT_SETTINGS_PATH)
+    reprocess.add_argument("--limit", type=int, help="máximo de itens enviados ao LLM")
+    reprocess.set_defaults(fake=False, now=None)
+    republish = commands.add_parser(
+        "republish",
+        help="publica uma versão guardada do dia atual, sem chamar o LLM nem as fontes",
+    )
+    republish.add_argument(
+        "run", help="`external_id` da execução com a versão (veja `history versions`)"
+    )
+    republish.add_argument(
+        "--out", type=Path, default=Path("out"), help="pasta do site (padrão: out)"
+    )
+    republish.add_argument("--settings", type=Path, default=DEFAULT_SETTINGS_PATH)
+    republish.add_argument("--now", type=datetime.fromisoformat, help=argparse.SUPPRESS)
     add_history_parser(commands)
     return parser.parse_args(argv)
 
@@ -168,6 +191,107 @@ def _already_published(out_dir: Path, today: str) -> bool:
     return isinstance(latest, dict) and latest.get("date") == today
 
 
+HANDLED_FAILURES = (
+    anthropic.APIStatusError,
+    anthropic.APIConnectionError,
+    SummarizerError,
+    ContractViolationError,
+)
+
+
+def _failure_exit_code(error: Exception) -> int:
+    """Registra a falha esperada de uma execução e diz se vale tentar de novo."""
+    if isinstance(error, anthropic.APIStatusError):
+        if error.status_code in PERMANENT_STATUS_CODES:
+            logger.error(
+                "erro permanente da API da Anthropic (HTTP %d): %s. Verifique a chave, os "
+                "créditos e as permissões; repetir não resolve.",
+                error.status_code,
+                error.message,
+            )
+            return EXIT_PERMANENT_ERROR
+        logger.error("erro temporário da API da Anthropic (HTTP %d): %s",
+                     error.status_code, error.message)  # fmt: skip
+        return EXIT_NOT_PUBLISHED
+    if isinstance(error, anthropic.APIConnectionError):
+        logger.error("sem conexão com a API da Anthropic: %s", error)
+        return EXIT_NOT_PUBLISHED
+    if isinstance(error, SummarizerError):
+        logger.error("resumos não gerados: %s", error)
+        return EXIT_NOT_PUBLISHED
+    logger.error("dia não publicado, conteúdo fora do contrato: %s", error)
+    return EXIT_PERMANENT_ERROR
+
+
+def run_reprocess(args: argparse.Namespace) -> int:
+    """`reprocess RUN`: nova versão do dia a partir dos itens guardados; nada é publicado."""
+    url = os.environ.get("HISTORY_DATABASE_URL")
+    if not url:
+        logger.error("HISTORY_DATABASE_URL não está definida.")
+        return EXIT_PERMANENT_ERROR
+    try:
+        settings = load_settings(args.settings)
+    except SettingsError as error:
+        logger.error("%s.", error)
+        return EXIT_PERMANENT_ERROR
+    store = PostgresHistoryStore(url)
+    try:
+        stored = load_stored_items(store, args.run)
+    except StoredRunError as error:
+        logger.error("%s", error)
+        return EXIT_NOT_PUBLISHED
+    run = RunStart(
+        external_id=f"reprocess-{uuid.uuid4().hex[:12]}",
+        trigger="reprocess",
+        content_date=stored.content_date,
+        pipeline_version=pipeline_version(),
+        params={
+            "limit": args.limit,
+            "settings": settings.model_dump(mode="json"),
+        },
+        origin_external_id=args.run,
+    )
+    try:
+        report = reprocess_stored(
+            load_config(), settings, stored, make_summarizer(args, settings), store, run
+        )
+    except HANDLED_FAILURES as error:
+        return _failure_exit_code(error)
+    logger.info("nova versão %s do dia %s: %s", run.external_id, stored.content_date, report)
+    print(f"{run.external_id}: {report.cards} cards, custo US$ {report.estimated_cost_usd:.4f}")
+    return EXIT_PUBLISHED
+
+
+def run_republish(args: argparse.Namespace) -> int:
+    """`republish RUN`: só o dia atual, com validação do contrato e a regra do mínimo."""
+    url = os.environ.get("HISTORY_DATABASE_URL")
+    if not url:
+        logger.error("HISTORY_DATABASE_URL não está definida.")
+        return EXIT_PERMANENT_ERROR
+    try:
+        settings = load_settings(args.settings)
+    except SettingsError as error:
+        logger.error("%s.", error)
+        return EXIT_PERMANENT_ERROR
+    now: datetime = args.now or datetime.now(UTC)
+    try:
+        content = load_stored_day(PostgresHistoryStore(url), args.run)
+        published = republish_day(
+            content, args.out, local_date(now, settings.content.zone), settings.content
+        )
+    except StoredRunError as error:
+        logger.error("%s", error)
+        return EXIT_NOT_PUBLISHED
+    except (PastDayError, ContractViolationError) as error:
+        logger.error("versão não republicada: %s", error)
+        return EXIT_PERMANENT_ERROR
+    if not published:
+        logger.error("versão não republicada: abaixo do mínimo de cards; o site não mudou")
+        return EXIT_NOT_PUBLISHED
+    logger.info("versão %s republicada", args.run)
+    return EXIT_PUBLISHED
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Códigos de saída: `EXIT_PUBLISHED`, `EXIT_NOT_PUBLISHED` ou `EXIT_PERMANENT_ERROR`."""
     args = _parse_args(argv)
@@ -177,6 +301,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "history":
         return run_history(args)
+    if args.command == "reprocess":
+        return run_reprocess(args)
+    if args.command == "republish":
+        return run_republish(args)
 
     history = make_history_store(args)
     external_id = new_external_id()
@@ -213,25 +341,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = run_pipeline(
                 config, settings, sources, summarizer, now, args.out, history=history, run=run
             )
-    except anthropic.APIStatusError as error:
-        if error.status_code in PERMANENT_STATUS_CODES:
-            logger.error(
-                "erro permanente da API da Anthropic (HTTP %d): %s. Verifique a chave, os "
-                "créditos e as permissões; repetir não resolve.",
-                error.status_code,
-                error.message,
-            )
-            return EXIT_PERMANENT_ERROR
-        logger.error("erro temporário da API da Anthropic (HTTP %d): %s",
-                     error.status_code, error.message)  # fmt: skip
-        return EXIT_NOT_PUBLISHED
-    except anthropic.APIConnectionError as error:
-        logger.error("sem conexão com a API da Anthropic: %s", error)
-        return EXIT_NOT_PUBLISHED
-    except SummarizerError as error:
-        logger.error("resumos não gerados: %s", error)
-        return EXIT_NOT_PUBLISHED
-    except ContractViolationError as error:
-        logger.error("dia não publicado, conteúdo fora do contrato: %s", error)
-        return EXIT_PERMANENT_ERROR
+    except HANDLED_FAILURES as error:
+        return _failure_exit_code(error)
     return EXIT_PUBLISHED if report.published else EXIT_NOT_PUBLISHED

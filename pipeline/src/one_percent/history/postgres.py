@@ -133,6 +133,11 @@ def _run_id(connection: Connection, run: RunStart) -> int:
     query = select(runs.c.id).where(runs.c.external_id == run.external_id)
     found = connection.scalar(query)
     if found is None:
+        origin_id = (
+            connection.scalar(select(runs.c.id).where(runs.c.external_id == run.origin_external_id))
+            if run.origin_external_id
+            else None
+        )
         connection.execute(
             pg_insert(runs)
             .values(
@@ -141,6 +146,7 @@ def _run_id(connection: Connection, run: RunStart) -> int:
                 content_date=run.content_date,
                 pipeline_version=run.pipeline_version,
                 params=dict(run.params),
+                origin_run_id=origin_id,
             )
             .on_conflict_do_nothing(index_elements=["external_id"])
         )

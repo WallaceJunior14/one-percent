@@ -18,6 +18,10 @@ on:
         description: "Não fazer nada se o dia de hoje já foi publicado (usado pelo agendador externo)"
         type: boolean
         default: false
+      republish_run:
+        description: "Republicar uma versão guardada do dia atual (external_id da execução); não gera nem chama o LLM"
+        type: string
+        default: ""
 
 # Sem permissões por padrão; cada job declara só o que precisa.
 permissions: {}
@@ -29,6 +33,8 @@ concurrency:
 env:
   FAKE: ${{ github.event_name == 'workflow_dispatch' && inputs.fake }}
   SKIP_IF_PUBLISHED: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_if_published }}
+  # Chega ao shell só como variável (nunca interpolado no script).
+  REPUBLISH_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.republish_run || '' }}
 
 jobs:
   # Processa conteúdo externo com a chave da API, sem poder escrever no repositório.
@@ -53,7 +59,7 @@ jobs:
         run: pip install --require-hashes -r pipeline/requirements.lock
 
       - name: Require API key for real runs
-        if: env.FAKE != 'true'
+        if: env.FAKE != 'true' && env.REPUBLISH_RUN == ''
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
@@ -72,6 +78,7 @@ jobs:
           fi
 
       - name: Generate content (up to 2 attempts)
+        if: env.REPUBLISH_RUN == ''
         working-directory: pipeline
         env:
           # A chave só existe neste passo; o GitHub a mascara nos logs.
@@ -98,6 +105,16 @@ jobs:
             [ "$attempt" = 2 ] || sleep 300
           done
           exit 1
+
+      # Republicação (spec 003, H5-3): só o dia atual, com a validação do contrato e o mínimo de
+      # cards da execução diária. Não usa a chave da API nem coleta das fontes.
+      - name: Republish stored version
+        if: env.REPUBLISH_RUN != ''
+        working-directory: pipeline
+        env:
+          HISTORY_DATABASE_URL: ${{ secrets.HISTORY_DATABASE_URL }}
+          PYTHONPATH: src
+        run: python -m one_percent republish "$REPUBLISH_RUN" --out ../site
 
       - name: Add schema and Pages marker
         run: |

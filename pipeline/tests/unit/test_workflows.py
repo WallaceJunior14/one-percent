@@ -142,7 +142,11 @@ def test_database_secret_is_scoped_to_steps() -> None:
     for job in workflow["jobs"].values():
         assert "HISTORY_DATABASE_URL" not in yaml.dump(job.get("env", {}))
     steps = _steps_mentioning(workflow, "HISTORY_DATABASE_URL")
-    assert [step["name"] for step in steps] == ["Generate content (up to 2 attempts)", "Confirm"]
+    assert [step["name"] for step in steps] == [
+        "Generate content (up to 2 attempts)",
+        "Republish stored version",
+        "Confirm",
+    ]
     for step in steps:
         assert step["env"]["HISTORY_DATABASE_URL"] == "${{ secrets.HISTORY_DATABASE_URL }}"
 
@@ -295,3 +299,33 @@ def test_purge_requires_production_environment_and_the_owner_credential() -> Non
     assert step["env"]["HISTORY_DATABASE_URL"] == "${{ secrets.HISTORY_MIGRATION_URL }}"
     assert "history purge" in step["run"]
     assert "env" not in job
+
+
+def _generate_step(name: str) -> dict[str, Any]:
+    [step] = [s for s in _load(DAILY)["jobs"]["generate"]["steps"] if s.get("name") == name]
+    return step
+
+
+def test_republish_replaces_generation_without_the_api_key() -> None:
+    workflow = _load(DAILY)
+    republish = _generate_step("Republish stored version")
+    generate = _generate_step("Generate content (up to 2 attempts)")
+
+    assert "republish_run" in _triggers(workflow)["workflow_dispatch"]["inputs"]
+    # Um ou outro: gerar (com a chave) ou republicar (sem a chave e sem chamar o LLM).
+    assert "REPUBLISH_RUN == ''" in generate["if"]
+    assert "REPUBLISH_RUN != ''" in republish["if"]
+    assert "ANTHROPIC_API_KEY" not in yaml.dump(republish)
+    assert republish["env"]["HISTORY_DATABASE_URL"] == "${{ secrets.HISTORY_DATABASE_URL }}"
+    key_step = _generate_step("Require API key for real runs")
+    assert "REPUBLISH_RUN == ''" in key_step["if"]
+
+
+def test_republish_input_reaches_the_shell_only_as_a_quoted_variable() -> None:
+    workflow = _load(DAILY)
+    republish = _generate_step("Republish stored version")
+
+    assert "${{" not in republish["run"]
+    assert 'republish "$REPUBLISH_RUN"' in republish["run"]
+    assert "inputs.republish_run" in workflow["env"]["REPUBLISH_RUN"]
+    assert "inputs.republish_run" not in _run_scripts(workflow["jobs"]["generate"])

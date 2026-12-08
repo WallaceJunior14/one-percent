@@ -27,6 +27,7 @@ from one_percent.history.records import (
     PublishedCardRecord,
     RunOutcome,
     RunStart,
+    RunStatus,
     StageCounts,
     describe_failure,
     outcome_usage,
@@ -41,7 +42,12 @@ from one_percent.publishing.day import (
     render_day,
 )
 from one_percent.sources import ContentSource
-from one_percent.sources.collect import CollectResult, collect, keywords_by_area
+from one_percent.sources.collect import (
+    CollectResult,
+    SourceFailure,
+    collect,
+    keywords_by_area,
+)
 from one_percent.summarizer import Summarizer, SummaryBatch
 
 logger = logging.getLogger(__name__)
@@ -295,27 +301,19 @@ def run_pipeline(
             prune_old_days(out_dir, local_date(now, content.zone), content.retention_days)
     except Exception as error:
         if run is not None:
-            store.finish_run(run, _failed_outcome(error, collected, selection, result, comparison))
+            store.finish_run(run, failed_outcome(error, collected, selection, result, comparison))
         raise
 
     if run is not None:
         store.finish_run(
             run,
-            RunOutcome(
-                status="generated" if published else "not_published",
-                reason=None if published else "below_minimum",
-                counts=result.counts,
-                decisions=result.decisions,
-                source_failures=collected.failures,
-                attempts=result.batch.attempts,
-                model=result.batch.model,
-                prompt_version=result.batch.prompt_version,
-                input_tokens=result.batch.input_tokens,
-                output_tokens=result.batch.output_tokens,
-                cost_usd=result.batch.estimated_cost_usd,
-                alerts=comparison.alerts,
-                compared_with_history=comparison.compared,
-                day=_day_record(result.day, rendered, result),
+            completed_outcome(
+                result,
+                rendered,
+                "generated" if published else "not_published",
+                None if published else "below_minimum",
+                collected.failures,
+                comparison,
             ),
         )
 
@@ -335,7 +333,34 @@ def run_pipeline(
     return report
 
 
-def _failed_outcome(
+def completed_outcome(
+    result: ProcessResult,
+    rendered: str,
+    status: RunStatus,
+    reason: str | None,
+    source_failures: tuple[SourceFailure, ...],
+    comparison: HistoryComparison,
+) -> RunOutcome:
+    """O resultado de uma execução que chegou até o dia montado, publicado ou não."""
+    return RunOutcome(
+        status=status,
+        reason=reason,
+        counts=result.counts,
+        decisions=result.decisions,
+        source_failures=source_failures,
+        attempts=result.batch.attempts,
+        model=result.batch.model,
+        prompt_version=result.batch.prompt_version,
+        input_tokens=result.batch.input_tokens,
+        output_tokens=result.batch.output_tokens,
+        cost_usd=result.batch.estimated_cost_usd,
+        alerts=comparison.alerts,
+        compared_with_history=comparison.compared,
+        day=_day_record(result.day, rendered, result),
+    )
+
+
+def failed_outcome(
     error: Exception,
     collected: CollectResult | None,
     selection: Selection | None,

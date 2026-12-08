@@ -65,6 +65,41 @@ def test_reader_cannot_insert(migrated_database: TestDatabase) -> None:
         _denied(connection, "delete from runs")
 
 
+def test_only_the_writer_can_record_card_reviews(migrated_database: TestDatabase) -> None:
+    # `history review` grava avaliações: precisa da credencial do escritor, sem nova migração.
+    admin = create_history_engine(migrated_database.admin_url)
+    with admin.begin() as connection:
+        connection.execute(text("set role history_owner"))
+        connection.execute(INSERT_RUN, {"external_id": "run-1"})
+        connection.execute(text("insert into items (card_id, canonical_url) values ('a', 'u')"))
+        connection.execute(
+            text(
+                "insert into days (run_id, content_date, content, content_hash, "
+                "schema_version, contract_hash) select id, '2026-12-03', '{}', 'h', '1', 'c' "
+                "from runs"
+            )
+        )
+        connection.execute(
+            text(
+                "insert into published_cards (day_id, item_id, position, card_id, url, title, "
+                "summary, area_id, subarea_id, kind) select d.id, i.id, 1, 'a', 'u', 't', 's', "
+                "'tech', 'tech.ai', 'news' from days d, items i"
+            )
+        )
+    admin.dispose()
+    review = (
+        "insert into card_reviews (published_card_id, verdict) "
+        "select id, 'accurate' from published_cards"
+    )
+
+    with _as_role(migrated_database, READER) as connection:
+        _denied(connection, review)
+    with _as_role(migrated_database, WRITER) as connection:
+        connection.execute(text(review))
+        _denied(connection, "update card_reviews set verdict = 'inaccurate'")
+        _denied(connection, "delete from card_reviews")
+
+
 def test_roles_have_no_password_and_no_extra_powers(test_database: TestDatabase) -> None:
     engine = create_history_engine(test_database.admin_url)
     with engine.connect() as connection:

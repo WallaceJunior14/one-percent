@@ -201,3 +201,21 @@ Todas são só leitura (funcionam com a credencial `history_reader`) e aceitam `
 - **`search`**: busca no título e no resumo. Cards publicados (confirmados) usam o índice de texto em português; itens coletados que não viraram card usam a configuração `simple`. O termo é opcional; sem ele, só os filtros valem. `--decision card` ou `--status published` limitam aos cards.
 - **`export`**: JSON Lines (uma linha por registro; datas em ISO 8601, custo como texto decimal). As tabelas não guardam segredos. Para restaurar o banco use o backup (`pg_dump`); o export serve para ler o histórico sem depender do serviço.
 
+## Reprocessar, republicar e avaliar (T360 a T363)
+
+Reprocessar e avaliar gravam no banco: use a credencial `history_writer` em `HISTORY_DATABASE_URL`. Uma credencial `history_reader` lê (`versions`, `sample`, `review --report`), mas não grava (`reprocess`, `review`). Nenhuma migração nova foi necessária: o `history_writer` já tem `INSERT` em todas as tabelas, inclusive `card_reviews`.
+
+```powershell
+.venv\Scripts\python.exe -m one_percent reprocess RUN [--settings outro.yaml] [--limit N]
+.venv\Scripts\python.exe -m one_percent history versions AAAA-MM-DD [--json]
+.venv\Scripts\python.exe -m one_percent history sample [--week AAAA-MM-DD] [--size 10] [--json]
+.venv\Scripts\python.exe -m one_percent history review ID --verdict accurate|inaccurate [--note "texto"]
+.venv\Scripts\python.exe -m one_percent history review --report [--from ..] [--to ..] [--json]
+```
+
+- **`reprocess RUN`**: `RUN` é o `external_id` da execução (aparece em `history ops` e `history versions`). Refaz janela, deduplicação, ranking e resumo a partir dos itens guardados dessa execução, com a data de referência original (o `generatedAt` do dia, ou o início da execução se ela falhou). Não toca nas fontes e **não publica**: grava uma nova execução (`trigger = reprocess`, `origin_run_id` apontando para a original) com uma nova versão do dia; a original fica intacta. Chama o LLM de verdade (sem `--fake`, para resumos falsos não entrarem no histórico), com o mesmo teto de itens e o mesmo alerta de orçamento do dia a dia, e os itens guardados vão como dados dentro de `<item>`, como na coleta. O custo entra no mês **da data do dia reprocessado** (`history cost`). Reprocessamentos não alteram `history sources` nem `history ops`, que descrevem só execuções que coletaram. Os itens brutos vencem (`history.raw_retention_days`): depois disso o reprocessamento falha com mensagem clara.
+- **`history versions DATA`**: as versões do dia lado a lado (execução de origem, gatilho, status, modelo, custo e cards de cada uma; `rascunho` = ainda não publicada).
+- **Republicar** (H5-3): Actions > Daily content > Run workflow, campo `republish_run` com o `external_id` da versão. Só aceita uma versão do **dia atual**; valida o contrato e o mínimo de cards de novo e termina com erro, sem mexer no site, se algo falhar. Não usa a chave da API nem as fontes. O passo `confirm` confirma depois no histórico a versão que o site passou a servir.
+- **`history sample`**: cards publicados (confirmados) da semana, ainda sem avaliação, um de cada área antes de repetir uma (tipos alternados); a amostra se repete para a mesma semana. Mostra o `ID` de cada card.
+- **`history review`**: grava a avaliação (preciso/impreciso e nota) ligada ao card, ao dia e ao modelo do resumo (cards de dias importados ficam como modelo `unknown`). Avaliar o mesmo card de novo grava outra linha; vale a última. `--report` mostra a taxa de imprecisão por semana (segunda-feira da semana do dia do card) e por modelo.
+

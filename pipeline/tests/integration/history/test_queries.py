@@ -8,11 +8,16 @@ import pytest
 from one_percent import cli
 from one_percent.history.confirm import confirm_hash
 from one_percent.history.postgres import PostgresHistoryStore
-from one_percent.history.queries import operation_by_day, published_day, source_health
+from one_percent.history.queries import (
+    day_versions,
+    operation_by_day,
+    published_day,
+    source_health,
+)
 from one_percent.history.records import RunOutcome, RunStart
 from one_percent.sources.collect import SourceFailure
 from tests.integration.history.conftest import TestDatabase
-from tests.integration.history.published import publish_day
+from tests.integration.history.published import SpySummarizer, publish_day
 
 DAY = date(2026, 11, 1)
 
@@ -136,3 +141,39 @@ def test_sources_and_ops_commands_print_json(
     assert "arxiv" in capsys.readouterr().out
     assert cli.main(["history", "ops", *window]) == 0
     assert "2026-11-02" in capsys.readouterr().out
+
+
+def test_compares_versions_of_a_day(
+    writer_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store = PostgresHistoryStore(writer_url)
+    original = publish_day(store, tmp_path, "run-1")
+    _confirm(store, original)
+    monkeypatch.setattr(cli, "make_summarizer", lambda args, settings: SpySummarizer(0.5))
+    monkeypatch.setenv("HISTORY_DATABASE_URL", writer_url)
+    assert cli.main(["reprocess", "run-1"]) == 0
+    capsys.readouterr()
+
+    first, second = day_versions(store, DAY)
+
+    assert (first.external_id, first.origin_external_id, first.confirmed) == ("run-1", None, True)
+    assert (second.origin_external_id, second.trigger, second.confirmed) == (
+        "run-1",
+        "reprocess",
+        False,
+    )
+    assert (first.model, second.model) == ("fake", "outro-modelo")
+    assert (first.cost_usd, second.cost_usd) == (0.0, 0.5)
+    assert [c.card_id for c in first.cards] == [c["id"] for c in json.loads(original)["cards"]]
+    assert len(second.cards) == len(first.cards)
+
+    assert cli.main(["history", "versions", "2026-11-01", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [v["cost_usd"] for v in payload["versions"]] == [0.0, 0.5]
+    assert cli.main(["history", "versions", "2026-11-01"]) == 0
+    text = capsys.readouterr().out
+    assert "run-1" in text and "outro-modelo" in text and " | " in text
+    assert cli.main(["history", "versions", "2020-01-01"]) == 1

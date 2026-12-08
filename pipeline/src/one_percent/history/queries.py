@@ -3,7 +3,7 @@
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import ARRAY, BigInteger, Date, bindparam, select, text
@@ -63,6 +63,7 @@ _COLLECTED_DAYS = text(
     from runs r
     join run_results rr on rr.run_id = r.id
     where rr.status in ('generated', 'not_published') and r.content_date >= :since
+      and r.origin_run_id is null
     order by r.content_date desc, r.started_at desc, r.id desc
     """
 ).bindparams(bindparam("since", type_=Date))
@@ -76,7 +77,7 @@ def source_health(store: PostgresHistoryStore, since: date) -> list[SourceHealth
     """Falhas por fonte desde `since`: em quais execuções, por quê e há quantos dias seguidos.
 
     A sequência conta o último registro de cada dia coletado (repetir o dia não soma) e ignora
-    execuções puladas ou que falharam antes de coletar.
+    execuções puladas, que falharam antes de coletar ou que são reprocessamentos (não coletam).
     """
     with store.engine.connect() as connection:
         store.check_schema(connection)
@@ -137,7 +138,7 @@ _DAY_RUNS = text(
         count(*) over (partition by r.content_date) as runs
     from runs r
     join run_results rr on rr.run_id = r.id
-    where r.content_date between :first and :last
+    where r.content_date between :first and :last and r.origin_run_id is null
     order by r.content_date, (rr.status = 'skipped'), r.started_at desc, r.id desc
     """
 ).bindparams(bindparam("first", type_=Date), bindparam("last", type_=Date))
@@ -172,7 +173,8 @@ _CARDS = text(
 
 def operation_by_day(store: PostgresHistoryStore, first: date, last: date) -> list[DayOperation]:
     """Resumo da operação, por dia, de `first` a `last`: itens coletados por fonte, descartes
-    por motivo, cards por área, encurtamentos e alertas da última execução do dia."""
+    por motivo, cards por área, encurtamentos e alertas da última execução do dia que coletou
+    (reprocessamentos não entram)."""
     with store.engine.connect() as connection:
         store.check_schema(connection)
         day_runs = connection.execute(_DAY_RUNS, {"first": first, "last": last}).all()
@@ -205,3 +207,79 @@ def _counts(rows: Sequence[Any]) -> defaultdict[int, dict[str, int]]:
     for row in rows:
         counts[row.run_id][row.key] = row.total
     return counts
+
+
+@dataclass(frozen=True)
+class VersionCard:
+    position: int
+    card_id: str
+    title: str
+    area_id: str
+
+
+@dataclass(frozen=True)
+class DayVersion:
+    external_id: str
+    origin_external_id: str | None
+    """A execução cujos itens guardados originaram esta versão; None na versão coletada."""
+    trigger: str
+    started_at: datetime
+    status: str
+    model: str | None
+    cost_usd: float | None
+    confirmed: bool
+    """Esta versão é a que o site passou a servir."""
+    cards: tuple[VersionCard, ...]
+
+
+_VERSIONS = text(
+    """
+    select d.id as day_id, r.external_id, o.external_id as origin_external_id, r.trigger,
+           r.started_at, rr.status, rr.cost_usd, (p.day_id is not null) as confirmed,
+           (select min(s.model) from summaries s where s.run_id = r.id) as model
+    from days d
+    join runs r on r.id = d.run_id
+    join run_results rr on rr.run_id = r.id
+    left join runs o on o.id = r.origin_run_id
+    left join publications p on p.day_id = d.id
+    where d.content_date = :content_date
+    order by d.id
+    """
+).bindparams(bindparam("content_date", type_=Date))
+
+_VERSION_CARDS = text(
+    """
+    select day_id, position, card_id, title, area_id
+    from published_cards
+    where day_id = any(:day_ids)
+    order by day_id, position
+    """
+).bindparams(bindparam("day_ids", type_=ARRAY(BigInteger)))
+
+
+def day_versions(store: PostgresHistoryStore, content_date: date) -> list[DayVersion]:
+    """Todas as versões gravadas de um dia, da mais antiga à mais nova, com cards e custo."""
+    with store.engine.connect() as connection:
+        store.check_schema(connection)
+        versions = connection.execute(_VERSIONS, {"content_date": content_date}).all()
+        cards: defaultdict[int, list[VersionCard]] = defaultdict(list)
+        if versions:
+            params = {"day_ids": [row.day_id for row in versions]}
+            for row in connection.execute(_VERSION_CARDS, params):
+                cards[row.day_id].append(
+                    VersionCard(row.position, row.card_id, row.title, row.area_id)
+                )
+    return [
+        DayVersion(
+            external_id=row.external_id,
+            origin_external_id=row.origin_external_id,
+            trigger=row.trigger,
+            started_at=row.started_at,
+            status=row.status,
+            model=row.model,
+            cost_usd=None if row.cost_usd is None else float(row.cost_usd),
+            confirmed=row.confirmed,
+            cards=tuple(cards[row.day_id]),
+        )
+        for row in versions
+    ]
