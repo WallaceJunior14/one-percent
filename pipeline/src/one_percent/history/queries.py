@@ -26,7 +26,8 @@ def published_day(store: PostgresHistoryStore, content_date: date) -> str | None
     )
     with store.engine.connect() as connection:
         store.check_schema(connection)
-        return connection.scalar(query)
+        content: str | None = connection.scalar(query)
+        return content
 
 
 @dataclass(frozen=True)
