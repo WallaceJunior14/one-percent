@@ -12,10 +12,10 @@ from collections.abc import Callable, Mapping
 from datetime import date, datetime
 from typing import Any
 
-from one_percent.config.settings import load_settings
+from one_percent.config.settings import SettingsError, load_settings
 from one_percent.history.alerts import Alert, collect_alerts, format_warning
 from one_percent.history.confirm import LatestStatus, Waiting, confirm_latest
-from one_percent.history.postgres import PostgresHistoryStore
+from one_percent.history.postgres import HistorySchemaError, PostgresHistoryStore
 from one_percent.history.provision import add_provision_parser, run_provision
 from one_percent.history.queries import published_day
 from one_percent.history.report_commands import REPORT_COMMANDS, add_report_parsers
@@ -93,8 +93,13 @@ def run_history(args: argparse.Namespace, environ: Mapping[str, str] | None = No
         return EXIT_USAGE
     try:
         return _COMMANDS[args.history_command](args, PostgresHistoryStore(url), environ)
+    except (HistorySchemaError, SettingsError) as error:
+        # Mensagens nossas, sem endereço nem credencial: dizem o que o mantenedor precisa fazer.
+        print(f"o comando falhou: {error}", file=sys.stderr)
+        return EXIT_FAILED
     except Exception as error:
-        print(f"o comando falhou ({type(error).__name__}); veja os logs acima.", file=sys.stderr)
+        # A mensagem do driver pode citar host e usuário do banco (RNF-205): só o tipo sai.
+        print(f"o comando falhou ({type(error).__name__}).", file=sys.stderr)
         return EXIT_FAILED
 
 

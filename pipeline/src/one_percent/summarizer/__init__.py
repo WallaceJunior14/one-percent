@@ -124,6 +124,8 @@ class SummaryBatch:
     prompt_version: str = ""
     input_tokens: int = 0
     output_tokens: int = 0
+    alerts: tuple[str, ...] = ()
+    """Avisos da execução (por exemplo, orçamento), para entrar no relatório gravado."""
 
 
 class Summarizer(Protocol):

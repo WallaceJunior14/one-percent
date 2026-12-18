@@ -7,7 +7,9 @@ import pytest
 from sqlalchemy import text
 
 from one_percent import cli
+from one_percent.config.settings import load_settings
 from one_percent.history.postgres import PostgresHistoryStore
+from one_percent.republish import republish_day
 from tests.factories import NOW
 from tests.integration.history.conftest import TestDatabase
 from tests.integration.history.published import SpySummarizer, publish_day
@@ -56,6 +58,43 @@ def test_publishes_the_stored_version_of_the_current_day(version: str, tmp_path:
     published = json.loads((site / "latest.json").read_text(encoding="utf-8"))
     assert published["date"] == "2026-11-01"
     assert (site / "daily" / "2026-11-01.json").read_bytes() == (site / "latest.json").read_bytes()
+
+
+def test_published_bytes_are_the_stored_text(version: str, tmp_path: Path, writer_url: str) -> None:
+    site = _site(tmp_path)
+    store = PostgresHistoryStore(writer_url)
+
+    assert _republish(version, site, NOW) == 0
+
+    with store.engine.connect() as connection:
+        stored = connection.scalar(
+            text(
+                "select d.content from days d join runs r on r.id = d.run_id "
+                "where r.external_id = :run"
+            ),
+            {"run": version},
+        )
+    # O hash confirmado depois só bate se o site servir exatamente o texto guardado (CR-019).
+    assert (site / "latest.json").read_bytes() == stored.encode()
+
+
+def test_warns_when_the_round_trip_changes_the_stored_text(
+    version: str, tmp_path: Path, writer_url: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = PostgresHistoryStore(writer_url)
+    with store.engine.connect() as connection:
+        stored = connection.scalar(
+            text(
+                "select d.content from days d join runs r on r.id = d.run_id "
+                "where r.external_id = :run"
+            ),
+            {"run": version},
+        )
+    reformatted = json.dumps(json.loads(stored), indent=2)
+
+    republish_day(reformatted, _site(tmp_path), NOW.date(), load_settings().content)
+
+    assert "difere do texto guardado" in caplog.text
 
 
 def test_rejects_past_day(version: str, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

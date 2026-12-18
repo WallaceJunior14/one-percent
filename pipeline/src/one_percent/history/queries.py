@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import ARRAY, BigInteger, Date, bindparam, select, text
+from sqlalchemy import ARRAY, BigInteger, Connection, Date, Integer, bindparam, select, text
 
 from one_percent.history.postgres import PostgresHistoryStore
 from one_percent.history.schema import days, publications
@@ -65,12 +65,31 @@ _COLLECTED_DAYS = text(
     where rr.status in ('generated', 'not_published') and r.content_date >= :since
       and r.origin_run_id is null
     order by r.content_date desc, r.started_at desc, r.id desc
+    limit :limit
     """
-).bindparams(bindparam("since", type_=Date))
+).bindparams(bindparam("since", type_=Date), bindparam("limit", type_=Integer))
 
 _FAILED_BY_RUN = text(
     "select run_id, source_id from source_failures where run_id = any(:run_ids)"
 ).bindparams(bindparam("run_ids", type_=ARRAY(BigInteger)))
+
+
+def failed_sources_by_collected_day(
+    connection: Connection, since: date, limit: int | None = None
+) -> list[tuple[int, set[str]]]:
+    """Uma entrada por dia coletado, do mais recente ao mais antigo: o id da execução que o
+    descreve e as fontes que falharam nela.
+
+    É a única definição de "último registro de cada dia coletado": repetir o dia não soma e
+    execuções puladas, que falharam antes de coletar ou reprocessamentos ficam de fora.
+    """
+    collected = connection.execute(_COLLECTED_DAYS, {"since": since, "limit": limit}).all()
+    failed_by_run: dict[int, set[str]] = defaultdict(set)
+    if collected:
+        rows = connection.execute(_FAILED_BY_RUN, {"run_ids": [row.id for row in collected]})
+        for row in rows:
+            failed_by_run[row.run_id].add(row.source_id)
+    return [(row.id, failed_by_run[row.id]) for row in collected]
 
 
 def source_health(store: PostgresHistoryStore, since: date) -> list[SourceHealth]:
@@ -82,12 +101,7 @@ def source_health(store: PostgresHistoryStore, since: date) -> list[SourceHealth
     with store.engine.connect() as connection:
         store.check_schema(connection)
         failures = connection.execute(_FAILURES, {"since": since}).all()
-        collected = connection.execute(_COLLECTED_DAYS, {"since": since}).all()
-        failed_by_run: dict[int, set[str]] = defaultdict(set)
-        if collected:
-            rows = connection.execute(_FAILED_BY_RUN, {"run_ids": [row.id for row in collected]})
-            for row in rows:
-                failed_by_run[row.run_id].add(row.source_id)
+        collected = failed_sources_by_collected_day(connection, since)
     records: dict[str, list[FailureRecord]] = defaultdict(list)
     for row in failures:
         records[row.source_id].append(
@@ -96,7 +110,7 @@ def source_health(store: PostgresHistoryStore, since: date) -> list[SourceHealth
     return [
         SourceHealth(
             source_id,
-            _streak(source_id, [failed_by_run[row.id] for row in collected]),
+            _streak(source_id, [failed for _, failed in collected]),
             len(entries),
             tuple(entries),
         )

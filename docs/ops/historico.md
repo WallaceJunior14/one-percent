@@ -21,7 +21,7 @@ git commit -m "feat: histórico de publicações (spec 003)"
 git push origin main
 ```
 
-**3. Criar as credenciais e os secrets.** Um comando só: cria as funções do banco, gera uma senha forte para cada uma, troca as senhas, cria o ambiente `production` (você como revisor obrigatório, só o branch `main`) e cadastra `HISTORY_DATABASE_URL` (escritor, repositório), `HISTORY_BACKUP_URL` (leitor, repositório) e `HISTORY_MIGRATION_URL` (dono, ambiente `production`). Ele mostra host, banco e repositório e pede confirmação; nenhuma senha é impressa ou gravada.
+**3. Criar as credenciais e os secrets.** Um comando só: cria as funções do banco, gera uma senha forte para cada uma, troca as senhas, cria o ambiente `production` (você como revisor obrigatório, só o branch `main`); se o ambiente já existe, o comando confere essas duas regras antes de gravar o secret do dono e para, sem alterar o banco, se faltar uma delas e cadastra `HISTORY_DATABASE_URL` (escritor, repositório), `HISTORY_BACKUP_URL` (leitor, repositório) e `HISTORY_MIGRATION_URL` (dono, ambiente `production`). Ele mostra host, banco e repositório e pede confirmação; nenhuma senha é impressa ou gravada.
 
 ```powershell
 pipeline\.venv\Scripts\python.exe -m one_percent history provision --repo WallaceJunior14/one-percent --env-file .env.local --env-var DATABASE_URL_UNPOOLED
@@ -147,11 +147,13 @@ gh run download $id --repo WallaceJunior14/one-percent --name history-backup --d
 age --decrypt -i $HOME\age\one-percent-backup.txt -o $HOME\age\history.dump (Get-ChildItem $HOME\age\backup\*.age)
 ```
 
+O secret `HISTORY_BACKUP_URL` deve ficar sem `sslmode` nem `sslrootcert`: o workflow `db-backup` recusa o endereço que os traga, porque eles anulariam a verificação do certificado (o `provision` já grava o endereço sem eles).
+
 O dump abre com `pg_restore --list $HOME\age\history.dump` (traz o cliente do Postgres). Depois, apague a chave e as cópias da pasta `$HOME\age`. A T342 termina quando um backup real abriu assim.
 
 ### Restaurar
 
-Crie um banco novo (Neon ou local), rode `pg_restore --no-owner --dbname <endereço> history.dump` e rode o `provision` apontando para ele (cria as funções e troca os secrets). As permissões são refeitas pela migração: aplique `db-migrate.yml` se o `alembic_version` do dump estiver atrás.
+Crie um banco novo (Neon ou local), rode `pg_restore --no-owner --dbname "<endereço>?sslmode=verify-full" history.dump` (sem `sslmode`, o padrão do libpq é `prefer`, que nem exige TLS) e rode o `provision` apontando para ele (cria as funções e troca os secrets). As permissões são refeitas pela migração: aplique `db-migrate.yml` se o `alembic_version` do dump estiver atrás.
 
 ## Limpeza dos dados brutos (T340)
 

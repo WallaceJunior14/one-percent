@@ -198,7 +198,9 @@ def _ensure_environment(gh: Gh, repo: str, user_id: int) -> None:
     path = f"repos/{repo}/environments/{ENVIRONMENT}"
     found = gh.run(["api", path])
     if found.returncode == 0:
-        return  # já existe: as regras que o autor definiu ficam como estão
+        # Já existe: as regras ficam como estão, mas o secret do dono só entra se elas protegem.
+        _require_protection(gh, path, found)
+        return
     if "404" not in found.stderr:
         raise _environment_error(found)
     body = {
@@ -214,6 +216,51 @@ def _ensure_environment(gh: Gh, repo: str, user_id: int) -> None:
     )
     if policy.returncode != 0:
         raise _environment_error(policy)
+
+
+def _require_protection(gh: Gh, path: str, environment: GhResult) -> None:
+    """Falha se o ambiente não exige revisor ou não limita o deploy ao branch `main`.
+
+    O `if: github.ref == 'refs/heads/main'` dos workflows se remove num branch; só a política do
+    ambiente segura o secret do dono (DROP/DELETE) contra quem tem escrita no repositório.
+    """
+    problems: list[str] = []
+    try:
+        data = json.loads(environment.stdout)
+        rules = data.get("protection_rules") or []
+        has_reviewer = any(
+            rule.get("type") == "required_reviewers" and rule.get("reviewers") for rule in rules
+        )
+        custom = (data.get("deployment_branch_policy") or {}).get("custom_branch_policies")
+    except (ValueError, AttributeError):
+        raise _unverifiable_environment(_first_line(environment)) from None
+    if not has_reviewer:
+        problems.append("não exige revisor (Required reviewers)")
+    if custom is True:
+        policies = gh.run(["api", f"{path}/deployment-branch-policies"])
+        try:
+            names = {p["name"] for p in json.loads(policies.stdout)["branch_policies"]}
+        except (ValueError, KeyError, TypeError):
+            raise _unverifiable_environment(_first_line(policies)) from None
+        if policies.returncode != 0 or names != {"main"}:
+            problems.append("não limita o deploy só ao branch main")
+    else:
+        problems.append("não limita o deploy só ao branch main")
+    if problems:
+        raise ProvisionError(
+            f"O ambiente {ENVIRONMENT} já existe, mas {' e '.join(problems)}. Sem isso, qualquer "
+            "branch com escrita no repositório leria o secret do dono do banco. Nada foi alterado "
+            f"no banco. Em Settings > Environments > {ENVIRONMENT}, exija você como revisor e "
+            "restrinja os branches a main (ou apague o ambiente para o comando recriá-lo) e "
+            "repita o comando."
+        )
+
+
+def _unverifiable_environment(detail: str) -> ProvisionError:
+    return ProvisionError(
+        f"Não consegui verificar as regras do ambiente {ENVIRONMENT} ({detail}). Nada foi "
+        "alterado no banco. Corrija e repita o comando."
+    )
 
 
 def _environment_error(result: GhResult) -> ProvisionError:

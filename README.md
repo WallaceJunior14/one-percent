@@ -117,6 +117,35 @@ Conteúdo publicado (GitHub Pages):
 | Dia específico (últimos 7) | `https://wallacejunior14.github.io/one-percent/daily/AAAA-MM-DD.json` |
 | Contrato (JSON Schema) | https://wallacejunior14.github.io/one-percent/schemas/daily-content-v1.json |
 
+## Histórico de publicações
+
+Cada execução do pipeline grava no Postgres o que coletou, descartou e publicou, com versões por dia, custo e falhas por fonte (spec [003](specs/003-historico-de-publicacoes/spec.md), [ADR 0008](docs/adr/0008-historico-em-postgres.md)). Com isso, o feed não repete cards dos 7 dias anteriores (`history.repeat_window_days`), o dado bruto vencido é apagado (`history.raw_retention_days`, 180 dias), há backup semanal e é possível buscar, auditar e reprocessar dias. Sem `HISTORY_DATABASE_URL`, o pipeline roda como antes e nada é gravado. Ativação, credenciais, backup e recuperação: [docs/ops/historico.md](docs/ops/historico.md).
+
+Comandos (em `pipeline/`, com `HISTORY_DATABASE_URL` exportada; `--json` disponível onde indicado no `--help`):
+
+| Comando | O que faz |
+|---|---|
+| `python -m one_percent history confirm` | marca como publicado o dia que o site serve (espera o GitHub Pages) |
+| `python -m one_percent history import-site` | importa os dias que o site ainda serve |
+| `python -m one_percent history day AAAA-MM-DD` | imprime o JSON do dia como foi publicado |
+| `python -m one_percent history purge` | apaga o dado bruto vencido (só o dono do banco) |
+| `python -m one_percent history alerts` | avisa se o banco chega perto da cota ou se uma fonte falha dias seguidos |
+| `python -m one_percent history cost [--month AAAA-MM]` | custo do mês, com projeção, contra o orçamento |
+| `python -m one_percent history sources [--days N]` | falhas por fonte e há quantos dias seguidos |
+| `python -m one_percent history ops [--from D --to D]` | resumo da operação por dia |
+| `python -m one_percent history search [TERMO] [--area --subarea --source --type --decision --status --from --to --limit]` | busca cards publicados e itens coletados |
+| `python -m one_percent history export [--out PASTA \| --table T]` | exporta em JSON Lines |
+| `python -m one_percent history versions AAAA-MM-DD` | versões do dia lado a lado, com custo |
+| `python -m one_percent history sample [--week D --size N]` | amostra de cards da semana para avaliação |
+| `python -m one_percent history review CARD --verdict V [--note ...]` / `--report` | grava a avaliação de um card ou mostra a taxa de imprecisão |
+| `python -m one_percent history provision [--env-file --env-var --repo --yes]` | cria as funções do banco e cadastra os secrets no GitHub (troca as senhas) |
+| `python -m one_percent reprocess RUN [--limit N]` | refaz os cards de um dia a partir dos itens guardados (nova versão, sem publicar) |
+| `python -m one_percent republish RUN [--out out]` | publica uma versão guardada do dia atual, sem chamar o LLM nem as fontes |
+
+`RUN` é o `external_id` da execução (veja `history ops` e `history versions`).
+
+Workflows manuais (`workflow_dispatch`): `db-migrate` (aplica as migrações), `db-backup` (também roda aos domingos; dump criptografado com `age`) e `db-purge` (retenção). Os três usam o ambiente `production`.
+
 ## Metodologia
 
 Desenvolvido com **SDD + TDD**: nenhuma feature começa sem spec aprovada, e nenhum código sem um teste falhando antes. Especificações em [`specs/`](specs), decisões em [`docs/adr/`](docs/adr), code reviews em [`docs/reviews/`](docs/reviews) e auditorias de segurança em [`docs/security/`](docs/security).

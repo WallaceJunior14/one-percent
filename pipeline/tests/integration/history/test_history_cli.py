@@ -6,7 +6,7 @@ import pytest
 
 from one_percent import cli
 from one_percent.history import cli as history_cli
-from one_percent.history.postgres import PostgresHistoryStore
+from one_percent.history.postgres import HistorySchemaError, PostgresHistoryStore
 from tests.integration.history.conftest import TestDatabase
 from tests.integration.history.published import FakeSite, publish_day
 
@@ -117,3 +117,36 @@ def test_database_errors_do_not_expose_the_address(
     output = capsys.readouterr()
     assert "segredo123" not in output.out + output.err
     assert "host.invalid" not in output.out + output.err
+
+
+def test_failure_message_names_the_cause_without_promising_logs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HISTORY_DATABASE_URL", "postgresql://u:segredo123@host.invalid:5432/db")
+
+    def outdated(*args: object) -> int:
+        raise HistorySchemaError("o banco está na revisão 0002 e o código espera a 0003")
+
+    monkeypatch.setitem(history_cli._COMMANDS, "day", outdated)
+
+    assert cli.main(["history", "day", "2026-11-01"]) == 1
+
+    error = capsys.readouterr().err
+    assert "revisão 0002" in error  # a mensagem do esquema não traz segredo
+    assert "logs" not in error
+
+
+def test_unknown_failure_shows_only_the_error_type(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HISTORY_DATABASE_URL", "postgresql://u:segredo123@host.invalid:5432/db")
+
+    def broken(*args: object) -> int:
+        raise OSError("falha em postgresql://u:segredo123@host.invalid")
+
+    monkeypatch.setitem(history_cli._COMMANDS, "day", broken)
+
+    assert cli.main(["history", "day", "2026-11-01"]) == 1
+
+    error = capsys.readouterr().err
+    assert "OSError" in error and "segredo123" not in error and "logs" not in error

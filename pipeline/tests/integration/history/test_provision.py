@@ -30,6 +30,10 @@ class FakeGh:
     """`gh` falso: registra cada chamada (argumentos e entrada padrão) e responde por roteiro."""
 
     environment_exists: bool = False
+    reviewers: bool = True
+    """O ambiente existente exige revisor."""
+    branch_policies: tuple[str, ...] = ("main",)
+    """Branches liberados pelo ambiente existente; vazio = qualquer branch."""
     failing: tuple[str, ...] = ()
     """Prefixo dos argumentos (juntos por espaço) que devem falhar."""
     calls: list[tuple[tuple[str, ...], str | None]] = field(default_factory=list)
@@ -44,8 +48,26 @@ class FakeGh:
         if args == ["api", "user"]:
             return GhResult(0, json.dumps({"id": 42, "login": "autor"}), "")
         if args == ["api", f"repos/{REPO}/environments/production"]:
-            return GhResult(0, "{}", "") if self.environment_exists else GhResult(1, "", "404")
+            if not self.environment_exists:
+                return GhResult(1, "", "404")
+            return GhResult(0, json.dumps(self._environment()), "")
+        if args == ["api", f"repos/{REPO}/environments/production/deployment-branch-policies"]:
+            policies = [{"name": name, "type": "branch"} for name in self.branch_policies]
+            return GhResult(
+                0, json.dumps({"total_count": len(policies), "branch_policies": policies}), ""
+            )
         return GhResult(0, "", "")
+
+    def _environment(self) -> dict[str, object]:
+        rules: list[dict[str, object]] = []
+        if self.reviewers:
+            rules.append({"type": "required_reviewers", "reviewers": [{"type": "User"}]})
+        policy = (
+            {"protected_branches": False, "custom_branch_policies": True}
+            if self.branch_policies
+            else None
+        )
+        return {"name": "production", "protection_rules": rules, "deployment_branch_policy": policy}
 
     def secrets(self) -> dict[str, str]:
         found: dict[str, str] = {}
@@ -216,6 +238,29 @@ def test_keeps_an_existing_production_environment(test_database: TestDatabase) -
         "HISTORY_MIGRATION_URL",
         "HISTORY_BACKUP_URL",
     }
+
+
+@pytest.mark.parametrize(
+    ("gh", "missing"),
+    [
+        (FakeGh(environment_exists=True, reviewers=False), "revisor"),
+        (FakeGh(environment_exists=True, branch_policies=()), "main"),
+        (FakeGh(environment_exists=True, branch_policies=("main", "dev")), "main"),
+    ],
+)
+def test_refuses_an_unprotected_existing_environment_before_touching_anything(
+    test_database: TestDatabase, gh: FakeGh, missing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden(*args: object) -> None:
+        raise AssertionError("o banco não pode ser alterado")
+
+    monkeypatch.setattr(provision_module, "_apply_roles", forbidden)
+
+    with pytest.raises(ProvisionError, match=missing) as error:
+        _run(test_database, gh)
+
+    assert "nada foi alterado" in str(error.value).lower()
+    assert gh.commands("secret") == []  # o secret do dono nunca vai para um ambiente aberto
 
 
 def test_github_failure_before_the_database_leaves_the_database_untouched(

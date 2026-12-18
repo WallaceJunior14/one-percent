@@ -240,7 +240,11 @@ def read_previous_days(
     window = settings.history.repeat_window_days
     if window <= 0:
         return HistoryComparison()
-    found = store.published_since(today - timedelta(days=window), today - timedelta(days=1))
+    try:
+        found = store.published_since(today - timedelta(days=window), today - timedelta(days=1))
+    except Exception as error:  # a comparação é opcional (RNF-207)
+        logger.warning("histórico: comparação não feita (%s)", type(error).__name__)
+        found = None
     if found is None:
         return HistoryComparison(compared=False, alerts=(COMPARISON_UNAVAILABLE,))
     return HistoryComparison(found, compared=True if found else None)
@@ -265,6 +269,14 @@ def _day_record(day: dict[str, Any], rendered: str, result: ProcessResult) -> Da
     return DayRecord.from_rendered(day, rendered, cards)
 
 
+def _prune_quietly(out_dir: Path, today: date, retention_days: int) -> None:
+    """A poda é limpeza: se falhar, o dia já publicado não deve virar execução que falhou."""
+    try:
+        prune_old_days(out_dir, today, retention_days)
+    except OSError as error:
+        logger.warning("dias antigos não foram removidos de %s (%s)", out_dir, type(error).__name__)
+
+
 def run_pipeline(
     config: PipelineConfig,
     settings: PipelineSettings,
@@ -282,7 +294,10 @@ def run_pipeline(
     """
     store = history or NullHistoryStore()
     if run is not None:
-        store.begin_run(run)
+        try:
+            store.begin_run(run)
+        except Exception as error:  # o histórico nunca impede o dia (RNF-207)
+            logger.warning("histórico: início não gravado (%s)", type(error).__name__)
     collected: CollectResult | None = None
     selection: Selection | None = None
     result: ProcessResult | None = None
@@ -298,7 +313,7 @@ def run_pipeline(
             result.day, out_dir, content.min_cards.total, content.min_cards.per_group
         )
         if published:
-            prune_old_days(out_dir, local_date(now, content.zone), content.retention_days)
+            _prune_quietly(out_dir, local_date(now, content.zone), content.retention_days)
     except Exception as error:
         if run is not None:
             store.finish_run(run, failed_outcome(error, collected, selection, result, comparison))
@@ -354,7 +369,7 @@ def completed_outcome(
         input_tokens=result.batch.input_tokens,
         output_tokens=result.batch.output_tokens,
         cost_usd=result.batch.estimated_cost_usd,
-        alerts=comparison.alerts,
+        alerts=(*comparison.alerts, *result.batch.alerts),
         compared_with_history=comparison.compared,
         day=_day_record(result.day, rendered, result),
     )
@@ -375,13 +390,18 @@ def failed_outcome(
         decisions, counts = selection.without_summaries(), selection.counts()
     else:
         decisions, counts = (), None
+    cost = usage[2]
+    if cost is None and result is not None:
+        cost = result.batch.estimated_cost_usd
+    if cost is None and selection is None:
+        cost = 0.0  # falhou antes de qualquer chamada ao LLM: custo zero conhecido
     return RunOutcome(
         status="failed",
         reason=describe_failure(error),
         counts=counts,
         decisions=decisions,
         source_failures=collected.failures if collected else (),
-        alerts=comparison.alerts,
+        alerts=(*comparison.alerts, *(result.batch.alerts if result else ())),
         compared_with_history=comparison.compared,
         attempts=result.batch.attempts if result else (),
         model=result.batch.model if result else "",
@@ -392,7 +412,5 @@ def failed_outcome(
         output_tokens=usage[1]
         if usage[1] is not None
         else (result.batch.output_tokens if result else None),
-        cost_usd=usage[2]
-        if usage[2] is not None
-        else (result.batch.estimated_cost_usd if result else None),
+        cost_usd=cost,
     )

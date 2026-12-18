@@ -68,6 +68,15 @@ def test_rejects_unknown_card_and_verdict(store: PostgresHistoryStore) -> None:
         record_review(store, _cards_of(store, "run-1")[0], "talvez", None)
 
 
+def test_draft_cards_cannot_be_reviewed(store: PostgresHistoryStore, tmp_path: Path) -> None:
+    publish_day(store, tmp_path / "c", "run-3", days=16)  # gravado, mas nunca confirmado
+    [draft, *_] = _cards_of(store, "run-3")
+
+    with pytest.raises(LookupError, match="não foi publicado"):
+        record_review(store, draft, "inaccurate", None)
+    assert review_rates(store) == review_rates(store, until=date(2026, 11, 20))
+
+
 def test_reports_rate_by_week_and_model(store: PostgresHistoryStore) -> None:
     first, second = _cards_of(store, "run-1"), _cards_of(store, "run-2")
     for card in first[:4]:

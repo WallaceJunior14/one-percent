@@ -143,8 +143,8 @@ def check_budget(
     cost_usd: float,
     budget: BudgetSettings,
     month_projection: Callable[[float], float | None] | None = None,
-) -> None:
-    """Avisa quando o mês projetado passa do limite.
+) -> str | None:
+    """Avisa quando o mês projetado passa do limite e devolve o aviso, se houve.
 
     `month_projection` recebe o custo desta execução e devolve a projeção do mês feita com o
     histórico; sem ela, ou se falhar ou devolver None, vale a regra da spec 002 (custo x 30).
@@ -162,6 +162,8 @@ def check_budget(
         if os.environ.get("GITHUB_ACTIONS") == "true":
             # Só esta linha vira anotação no resumo da execução; o log comum passa despercebido.
             print(f"::warning::{message}", flush=True)
+        return message
+    return None
 
 
 def _month_projection(
@@ -327,7 +329,7 @@ class AnthropicSummarizer:
             logger.info("textos encurtados por campo: %s", dict(shortened.most_common()))
         logger.info("tokens: %d de entrada, %d de saída", input_tokens, output_tokens)
         cost = estimate_cost(input_tokens, output_tokens, self._llm.price_per_mtok)
-        check_budget(cost, self._budget, self._month_projection)
+        budget_alert = check_budget(cost, self._budget, self._month_projection)
         return SummaryBatch(
             summaries,
             shortened_fields=sum(shortened.values()),
@@ -338,6 +340,7 @@ class AnthropicSummarizer:
             prompt_version=self._prompt_version,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
+            alerts=(budget_alert,) if budget_alert else (),
         )
 
     def _parse(

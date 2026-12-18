@@ -89,6 +89,18 @@ def test_projection_includes_the_run_still_being_recorded(writer_url: str) -> No
     assert projected == pytest.approx(0.12 + 0.12 / 4 * 21)
 
 
+def test_projection_counts_today_once_when_the_run_already_began(writer_url: str) -> None:
+    store = PostgresHistoryStore(writer_url)
+    _three_days(store)
+    # Ordem real: `begin_run` grava o início antes de o alerta de orçamento rodar (CR-005).
+    store.begin_run(RunStart("today", "schedule", TODAY, "0.1.0"))
+    month = month_cost(store, DECEMBER, TODAY, SETTINGS)
+
+    projected = projected_month_usd(month, 0.04, TODAY, SETTINGS)
+
+    assert projected == pytest.approx(0.12 + 0.12 / 4 * 21)  # hoje é o 4º dia, não o 3º
+
+
 def test_alert_projection_reads_the_accumulated_month(writer_url: str) -> None:
     store = PostgresHistoryStore(writer_url)
     projection = month_projection(store, TODAY, SETTINGS)

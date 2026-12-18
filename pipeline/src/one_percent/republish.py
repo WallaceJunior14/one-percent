@@ -5,11 +5,14 @@ mínimo de cards de uma execução diária (`publish`).
 """
 
 import json
+import logging
 from datetime import date
 from pathlib import Path
 
 from one_percent.config.settings import ContentSettings
-from one_percent.publishing.day import publish
+from one_percent.publishing.day import publish, render_day
+
+logger = logging.getLogger(__name__)
 
 
 class PastDayError(ValueError):
@@ -28,4 +31,7 @@ def republish_day(content: str, out_dir: Path, today: date, settings: ContentSet
             f"a versão é do dia {day.get('date')}; só o dia atual ({today.isoformat()}) "
             "pode ser republicado"
         )
+    if render_day(day) != content:
+        # A confirmação pelo hash só acontece se o site servir exatamente o texto guardado.
+        logger.warning("o JSON publicado difere do texto guardado; o hash não vai confirmar o dia")
     return publish(day, out_dir, settings.min_cards.total, settings.min_cards.per_group)

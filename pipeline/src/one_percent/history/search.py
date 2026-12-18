@@ -47,6 +47,15 @@ _ITEMS = """
     join runs r on r.id = o.run_id
     join item_contents ic on ic.id = o.content_id
     where o.decision <> 'card'
+      -- só as execuções que coletaram: reprocessamentos não descrevem o dia
+      and r.origin_run_id is null
+      -- o item que virou card em qualquer tentativa do dia não é descarte
+      and not exists (
+          select 1 from observations oc
+          join runs rc on rc.id = oc.run_id
+          where oc.content_id = o.content_id and oc.decision = 'card'
+            and rc.content_date = r.content_date and rc.origin_run_id is null
+      )
       and (cast(:term as text) is null or
            to_tsvector('simple'::regconfig, ic.title || ' '::text || ic.summary)
            @@ websearch_to_tsquery('simple'::regconfig, :term))

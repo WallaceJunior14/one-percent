@@ -1,5 +1,7 @@
 """Nenhuma falha do histórico impede a publicação nem vaza segredos (RNF-204, 205, 207)."""
 
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,7 +16,7 @@ from one_percent.history.migrate import upgrade
 from one_percent.history.postgres import PostgresHistoryStore, StoreTimeouts
 from one_percent.history.records import RunOutcome, RunStart, StoredRun
 from one_percent.history.roles import OWNER
-from one_percent.history.store import HistoryStore
+from one_percent.history.store import HistoryStore, InMemoryHistoryStore
 from one_percent.pipeline import run_pipeline
 from one_percent.summarizer.fake import FakeSummarizer
 from tests.factories import NOW
@@ -171,3 +173,55 @@ def test_never_exposes_secrets(
 
 def test_timeout_arguments_follow_the_plan() -> None:
     assert (StoreTimeouts().connect_seconds, StoreTimeouts().total_seconds) == (10, 60)
+
+
+class _FailsToBegin(InMemoryHistoryStore):
+    def begin_run(self, run: RunStart) -> None:
+        raise OSError("banco fora do ar")
+
+
+def test_start_failure_alert_reaches_the_recorded_outcome() -> None:
+    inner = InMemoryHistoryStore()
+    alerts: list[str] = []
+    calls = {"n": 0}
+
+    def make(timeouts: StoreTimeouts) -> HistoryStore:
+        calls["n"] += 1
+        return _FailsToBegin() if calls["n"] <= 3 else inner  # begin_run esgota as 3 tentativas
+
+    store = _guard(make, alerts=alerts)
+    store.begin_run(RUN)
+
+    store.finish_run(RUN, RunOutcome(status="generated", cost_usd=0.0))
+
+    outcome = inner.outcome(RUN.external_id)
+    assert outcome is not None
+    assert len(alerts) == 1
+    assert any("início da execução" in a for a in outcome.alerts)
+
+
+def test_a_hung_operation_is_cut_at_the_total_deadline(tmp_path: Path) -> None:
+    release = threading.Event()
+    alerts: list[str] = []
+
+    class Hung:
+        def __init__(self, timeouts: StoreTimeouts) -> None:
+            pass
+
+        def begin_run(self, run: RunStart) -> None:
+            release.wait(30)  # servidor que aceitou a conexão e não responde mais
+
+    store = GuardedHistoryStore(
+        Hung,  # type: ignore[arg-type]
+        timeouts=StoreTimeouts(connect_seconds=0.2, total_seconds=0.3),
+        sleep=lambda seconds: None,
+        alert=alerts.append,
+    )
+    started = time.monotonic()
+    try:
+        store.begin_run(RUN)
+    finally:
+        release.set()
+
+    assert time.monotonic() - started < 10  # o prazo vale para a operação, não só por comando
+    assert alerts and "TimeoutError" in alerts[0]

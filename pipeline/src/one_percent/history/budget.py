@@ -29,9 +29,11 @@ _MONTH_TOTALS = text(
     """
 ).bindparams(bindparam("first", type_=Date), bindparam("next_first", type_=Date))
 
+# Mesma base de `days_with_runs` (execuções terminadas): a execução do dia que só começou ainda
+# não conta, e `projected_month_usd` a soma.
 _MONTH_DATES = text(
-    "select distinct content_date from runs "
-    "where content_date >= :first and content_date < :next_first"
+    "select distinct r.content_date from runs r join run_results rr on rr.run_id = r.id "
+    "where r.content_date >= :first and r.content_date < :next_first"
 ).bindparams(bindparam("first", type_=Date), bindparam("next_first", type_=Date))
 
 

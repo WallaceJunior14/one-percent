@@ -59,7 +59,8 @@ class SampleCard:
 
 _CARD = text(
     """
-    select pc.id, pc.card_id, d.content_date, coalesce(s.model, :unknown) as model
+    select pc.id, pc.card_id, d.content_date, coalesce(s.model, :unknown) as model,
+           exists (select 1 from publications p where p.day_id = d.id) as published
     from published_cards pc
     join days d on d.id = pc.day_id
     left join summaries s on s.id = pc.summary_id
@@ -81,6 +82,7 @@ _RATES = text(
     from latest l
     join published_cards pc on pc.id = l.published_card_id
     join days d on d.id = pc.day_id
+    join publications p on p.day_id = d.id
     left join summaries s on s.id = pc.summary_id
     where (cast(:since as date) is null or d.content_date >= :since)
       and (cast(:until as date) is null or d.content_date <= :until)
@@ -116,6 +118,10 @@ def record_review(
         ).first()
         if card is None:
             raise LookupError(f"card publicado {published_card_id} não encontrado")
+        if not card.published:
+            raise LookupError(
+                f"o card {published_card_id} não foi publicado (rascunho ou dia sem confirmação)"
+            )
         connection.execute(
             insert(card_reviews).values(
                 published_card_id=published_card_id, verdict=verdict, notes=notes

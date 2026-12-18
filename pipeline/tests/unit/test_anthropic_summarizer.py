@@ -361,6 +361,18 @@ def test_budget_alert_falls_back_when_the_month_projection_fails(
     assert "US$ 0.90" in caplog.text
 
 
+def test_budget_alert_travels_with_the_batch_for_the_run_report() -> None:
+    items = [make_item(), make_item()]
+    results = [_succeeded(card_id(item), VALID_NEWS) for item in items]
+
+    over = _summarizer(FakeBatches(results), _priced(monthly_usd=1)).summarize(items)
+    within = _summarizer(FakeBatches(results), _priced(monthly_usd=100)).summarize(items)
+
+    [alert] = over.alerts
+    assert "orçamento" in alert and "US$ 0.90" in alert
+    assert within.alerts == ()
+
+
 def test_no_budget_warning_within_limit(caplog: pytest.LogCaptureFixture) -> None:
     items = [make_item(), make_item()]
     results = [_succeeded(card_id(item), VALID_NEWS) for item in items]

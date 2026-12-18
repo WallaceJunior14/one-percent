@@ -16,6 +16,15 @@ def test_remote_host_verifies_the_certificate_with_the_certifi_bundle() -> None:
     assert "statement_timeout=60000" in arguments["options"]
 
 
+def test_a_silent_server_is_cut_by_the_client_too() -> None:
+    arguments = connection_arguments("127.0.0.1", connect_timeout=5, statement_timeout=60)
+
+    # Se os pacotes são descartados, o `statement_timeout` do servidor não é ouvido.
+    assert arguments["tcp_user_timeout"] == 60_000
+    assert arguments["keepalives"] == 1
+    assert arguments["keepalives_idle"] <= 30
+
+
 def test_local_host_does_not_force_tls() -> None:
     arguments = connection_arguments("127.0.0.1", connect_timeout=None, statement_timeout=None)
 

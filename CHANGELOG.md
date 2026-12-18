@@ -13,6 +13,13 @@ Todas as mudanças relevantes deste projeto. Formato [Keep a Changelog](https://
 
 ### Added
 
+- **Histórico de publicações em Postgres** (spec 003, ADR 0008): execuções, itens coletados, descartes, cards, versões por dia, custo e falhas por fonte; opcional, ativado por `HISTORY_DATABASE_URL`.
+- Feed sem repetir cards dos 7 dias anteriores (`history.repeat_window_days`; 0 desliga).
+- Backup semanal criptografado com `age` (workflow `db-backup`) e retenção do dado bruto (`history.raw_retention_days`, 180 dias; workflow `db-purge`); migrações pelo workflow `db-migrate`.
+- Alertas de cota do banco e de fonte que falha dias seguidos; relatório de custo mensal com projeção.
+- Comandos `history`: `confirm`, `import-site`, `day`, `alerts`, `purge`, `cost`, `sources`, `ops`, `search`, `export`, `versions`, `sample`, `review`, `provision`.
+- Reprocessamento e republicação a partir do histórico: `reprocess` e `republish`.
+- Guia de operação em `docs/ops/historico.md`.
 - Contrato com grupos, pesos por área e parâmetros do feed (aditivo, `schemaVersion` 1; ADR 0007).
 - Leitura tolerante no app: campos desconhecidos ignorados, só o card inválido é descartado.
 - Dados locais versionados com migração; dado ilegível é preservado, nunca apagado.

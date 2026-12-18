@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Sequence
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -10,15 +11,23 @@ import pytest
 from sqlalchemy import text
 
 from one_percent import cli
+from one_percent.config import load_config
+from one_percent.config.settings import PipelineSettings
+from one_percent.contract import ContractViolationError
+from one_percent.domain.models import ContentItem
 from one_percent.history.confirm import confirm_hash
 from one_percent.history.postgres import PostgresHistoryStore
+from one_percent.history.records import RunStart
 from one_percent.history.search import SearchFilters, search_history
-from tests.factories import make_item
-from tests.fake_sources import FakeSource
+from one_percent.pipeline import run_pipeline
+from one_percent.summarizer import SummaryBatch
+from tests.factories import NOW, make_item
+from tests.fake_sources import FakeSource, sources_covering_all_areas
 from tests.integration.history.conftest import TestDatabase
 from tests.integration.history.published import publish_day
 
 DAY = date(2026, 11, 1)
+CONFIG = load_config()
 
 
 def _stale_source() -> FakeSource:
@@ -135,3 +144,54 @@ def test_search_command_prints_json(
 
     assert cli.main(["history", "search", word]) == 0
     assert "2026-11-01" in capsys.readouterr().out
+
+
+class _NoSummaries:
+    """Resume nada: todo item ranqueado fica como `no_summary` e o dia não passa do mínimo."""
+
+    def summarize(self, items: Sequence[ContentItem]) -> SummaryBatch:
+        return SummaryBatch({}, model="modelo", prompt_version="v1")
+
+
+def _hits_of_title(store: PostgresHistoryStore, title: str) -> list[tuple[str, str]]:
+    return [(h.origin, h.decision) for h in search_history(store, _unique_word(title), limit=50)]
+
+
+def test_item_that_became_a_card_in_another_attempt_is_not_listed_as_discarded(
+    migrated_database: TestDatabase, writer_url: str, tmp_path: Path
+) -> None:
+    store = PostgresHistoryStore(writer_url)
+    # 1ª tentativa do dia: nenhum resumo; todos os ranqueados ficam `no_summary` (CR-008).
+    first_run = RunStart("attempt-1", "schedule", DAY, "0.1.0", {})
+    with pytest.raises(ContractViolationError):  # sem cards, o contrato recusa o dia
+        run_pipeline(
+            CONFIG,
+            PipelineSettings(),
+            sources_covering_all_areas(CONFIG),
+            _NoSummaries(),
+            NOW,
+            tmp_path / "first",
+            history=store,
+            run=first_run,
+        )
+    published = _publish_and_confirm(store, tmp_path / "second", "attempt-2")
+    card = json.loads(published)["cards"][0]
+
+    assert _hits_of_title(store, card["title"]) == [("card", "card")]
+
+
+def test_reprocessing_that_demotes_an_item_does_not_list_it_as_discarded(
+    migrated_database: TestDatabase,
+    writer_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = PostgresHistoryStore(writer_url)
+    published = _publish_and_confirm(store, tmp_path, "run-1")
+    card = json.loads(published)["cards"][0]
+    monkeypatch.setattr(cli, "make_summarizer", lambda args, settings: _NoSummaries())
+    monkeypatch.setenv("HISTORY_DATABASE_URL", writer_url)
+
+    cli.main(["reprocess", "run-1"])
+
+    assert _hits_of_title(store, card["title"]) == [("card", "card")]

@@ -4,33 +4,16 @@ São avisos, não erros: quem chama imprime e segue, e a execução do dia nunca
 """
 
 from dataclasses import dataclass
+from datetime import date
 
 from sqlalchemy import text
 
 from one_percent.config.settings import HistorySettings
 from one_percent.history.postgres import PostgresHistoryStore
+from one_percent.history.queries import failed_sources_by_collected_day
 
 MIB = 1024 * 1024
 SOURCE_FAILURE_STREAK = 3
-
-_FAILING_SOURCES = text(
-    """
-    with latest as (
-        select distinct on (r.content_date) r.id
-        from runs r
-        join run_results rr on rr.run_id = r.id
-        where rr.status in ('generated', 'not_published')
-        order by r.content_date desc, r.started_at desc, r.id desc
-        limit :streak
-    )
-    select sf.source_id
-    from latest l
-    join source_failures sf on sf.run_id = l.id
-    group by sf.source_id
-    having count(distinct l.id) = :streak
-    order by sf.source_id
-    """
-)
 
 
 @dataclass(frozen=True)
@@ -60,13 +43,15 @@ def database_size(store: PostgresHistoryStore) -> int:
 def failing_sources(store: PostgresHistoryStore, streak: int = SOURCE_FAILURE_STREAK) -> list[str]:
     """Fontes que falharam em cada um dos últimos `streak` dias coletados.
 
-    Conta o último registro de cada dia (repetir o dia não soma) e ignora execuções puladas ou
-    que falharam antes de coletar.
+    Usa a mesma definição de dia coletado de `history sources` (`queries.py`): repetir o dia não
+    soma e ignora execuções puladas, que falharam antes de coletar e reprocessamentos.
     """
     with store.engine.connect() as connection:
         store.check_schema(connection)
-        rows = connection.execute(_FAILING_SOURCES, {"streak": streak}).all()
-    return [row[0] for row in rows]
+        days = failed_sources_by_collected_day(connection, date.min, limit=streak)
+    if len(days) < streak:
+        return []
+    return sorted(set.intersection(*(failed for _, failed in days)))
 
 
 def collect_alerts(store: PostgresHistoryStore, settings: HistorySettings) -> list[Alert]:

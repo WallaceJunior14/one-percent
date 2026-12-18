@@ -144,7 +144,7 @@ Até a T317, tudo roda com o Postgres local. O workflow diário só muda de comp
 
 - [ ] T390 `dev-code-review` e correções com `dev-review-fix`
 - [ ] T391 `dev-security`: credenciais, permissões do banco, workflows novos e backup
-- [ ] T392 README, CHANGELOG e `.env.example` com `dev-docs`
+- [x] T392 README, CHANGELOG e `.env.example` com `dev-docs`
 - [ ] T393 (acompanhamento, não bloqueia o encerramento) Conferir "Como saber que funcionou" da spec após 30 dias
 
 ## Histórico

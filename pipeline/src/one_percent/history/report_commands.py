@@ -6,6 +6,7 @@ Só leitura: funcionam com `history_reader`. Cada um aceita `--json`.
 import argparse
 import json
 import sys
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
@@ -166,13 +167,14 @@ def _sources(
         print(f"nenhuma falha de fonte desde {since.isoformat()}")
     for entry in health:
         print(
-            f"{entry.source_id}: {entry.total_failures} falhas desde {since.isoformat()}; "
+            f"{printable(entry.source_id)}: {entry.total_failures} falhas "
+            f"desde {since.isoformat()}; "
             f"{entry.consecutive_days} dias seguidos"
         )
         for failure in entry.failures[:5]:
             print(
                 f"  {failure.content_date.isoformat()} {failure.external_id}: "
-                f"{failure.reason} ({failure.attempts} tentativas)"
+                f"{printable(failure.reason)} ({failure.attempts} tentativas)"
             )
     return EXIT_OK
 
@@ -197,6 +199,15 @@ def _ops(args: argparse.Namespace, store: PostgresHistoryStore, environ: Mapping
 CELL_WIDTH = 42
 
 
+def printable(text: str) -> str:
+    """Troca caracteres de controle (ANSI, quebras de linha, bidi) por `?` antes de imprimir.
+
+    Títulos, URLs e motivos vêm de fontes de terceiros: no terminal, uma sequência de escape
+    poderia reescrever o que o mantenedor está lendo (SEC-013). O `--json` já escapa tudo.
+    """
+    return "".join("?" if unicodedata.category(char).startswith("C") else char for char in text)
+
+
 def _cell(text: str) -> str:
     return text[: CELL_WIDTH - 1] + "…" if len(text) > CELL_WIDTH else text.ljust(CELL_WIDTH)
 
@@ -212,7 +223,7 @@ def _version_columns(version: DayVersion) -> list[str]:
     return [
         *header,
         "-" * CELL_WIDTH,
-        *(f"{c.position}. [{c.area_id}] {c.title}" for c in version.cards),
+        *(f"{c.position}. [{c.area_id}] {printable(c.title)}" for c in version.cards),
     ]
 
 
@@ -243,7 +254,7 @@ def _sample(
     for card in cards:
         print(
             f"{card.id}	{card.content_date.isoformat()} {card.area_id}/{card.kind} "
-            f"[{card.model}] {card.title} <{card.url}>"
+            f"[{card.model}] {printable(card.title)} <{printable(card.url)}>"
         )
     if not cards:
         print("nenhum card sem avaliação nessa semana")
@@ -315,7 +326,8 @@ def _search(
     for hit in hits:
         print(
             f"{hit.content_date.isoformat()} [{hit.origin}/{hit.decision}] "
-            f"{hit.area_id}/{hit.subarea_id} {hit.source_id or '-'}: {hit.title} <{hit.url}>"
+            f"{hit.area_id}/{hit.subarea_id} {printable(hit.source_id or '-')}: "
+            f"{printable(hit.title)} <{printable(hit.url)}>"
         )
     if not hits:
         print("nenhum resultado")

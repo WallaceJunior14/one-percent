@@ -4,16 +4,17 @@ import argparse
 import json
 import logging
 import os
+import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
 import anthropic
 import httpx
 
+from one_percent import __version__
 from one_percent.config import load_config
 from one_percent.config.settings import (
     DEFAULT_SETTINGS_PATH,
@@ -27,7 +28,7 @@ from one_percent.history.budget import month_projection
 from one_percent.history.cli import add_history_parser, run_history
 from one_percent.history.guard import GuardedHistoryStore
 from one_percent.history.postgres import PostgresHistoryStore, StoreTimeouts
-from one_percent.history.records import RunOutcome, RunStart
+from one_percent.history.records import RunOutcome, RunStart, describe_failure
 from one_percent.history.store import HistoryStore, NullHistoryStore
 from one_percent.history.stored_run import StoredRunError, load_stored_day, load_stored_items
 from one_percent.pipeline import run_pipeline
@@ -83,8 +84,13 @@ def make_month_projection(
         return None
     now: datetime = args.now or datetime.now(UTC)
     today = local_date(now, settings.content.zone)
-    store = PostgresHistoryStore(url, StoreTimeouts(connect_seconds=5, total_seconds=15))
-    return month_projection(store, today, settings.budget)
+
+    def project(current_cost_usd: float) -> float:
+        # O store nasce aqui, sob o `try` do alerta: um endereço malformado não derruba o dia.
+        store = PostgresHistoryStore(url, StoreTimeouts(connect_seconds=5, total_seconds=15))
+        return month_projection(store, today, settings.budget)(current_cost_usd)
+
+    return project
 
 
 def make_history_store(args: argparse.Namespace) -> HistoryStore:
@@ -109,12 +115,8 @@ def new_external_id() -> str:
 
 
 def pipeline_version() -> str:
-    try:
-        base = version("one-percent-pipeline")
-    except PackageNotFoundError:
-        base = "unknown"
     sha = os.environ.get("GITHUB_SHA")
-    return f"{base}+{sha[:12]}" if sha else base
+    return f"{__version__}+{sha[:12]}" if sha else __version__
 
 
 def _run_start(
@@ -134,6 +136,16 @@ def _run_start(
         pipeline_version=pipeline_version(),
         params=params,
     )
+
+
+RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+
+
+def _run_id(value: str) -> str:
+    """`external_id` de uma execução: só os formatos que o próprio pipeline gera."""
+    if not RUN_ID_PATTERN.fullmatch(value):
+        raise argparse.ArgumentTypeError("id de execução inválido (use letras, números, . _ -)")
+    return value
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -163,7 +175,9 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "reprocess",
         help="refaz os cards de um dia a partir dos itens guardados (nova versão, sem publicar)",
     )
-    reprocess.add_argument("run", help="`external_id` da execução (veja `history ops`)")
+    reprocess.add_argument(
+        "run", type=_run_id, help="`external_id` da execução (veja `history ops`)"
+    )
     reprocess.add_argument("--settings", type=Path, default=DEFAULT_SETTINGS_PATH)
     reprocess.add_argument("--limit", type=int, help="máximo de itens enviados ao LLM")
     reprocess.set_defaults(fake=False, now=None)
@@ -172,7 +186,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="publica uma versão guardada do dia atual, sem chamar o LLM nem as fontes",
     )
     republish.add_argument(
-        "run", help="`external_id` da execução com a versão (veja `history versions`)"
+        "run", type=_run_id, help="`external_id` da execução com a versão (veja `history versions`)"
     )
     republish.add_argument(
         "--out", type=Path, default=Path("out"), help="pasta do site (padrão: out)"
@@ -328,8 +342,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return EXIT_PUBLISHED
 
-    config = load_config()
+    pipeline_started = False
     try:
+        config = load_config()
         with make_http_client() as client:
             sources = build_sources(
                 config,
@@ -338,9 +353,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 arxiv_interval=make_arxiv_interval(),
             )
             summarizer = make_summarizer(args, settings)
+            pipeline_started = True  # daqui em diante o próprio pipeline grava a falha
             report = run_pipeline(
                 config, settings, sources, summarizer, now, args.out, history=history, run=run
             )
     except HANDLED_FAILURES as error:
         return _failure_exit_code(error)
+    except Exception as error:
+        if not pipeline_started:  # falha de preparação (chave, fontes, configuração): H1-2
+            history.finish_run(
+                run,
+                RunOutcome(status="failed", reason=describe_failure(error), cost_usd=0.0),
+            )
+        raise
     return EXIT_PUBLISHED if report.published else EXIT_NOT_PUBLISHED

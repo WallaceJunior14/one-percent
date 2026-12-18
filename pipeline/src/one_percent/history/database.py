@@ -46,6 +46,13 @@ def connection_arguments(
             f"-c statement_timeout={milliseconds} -c lock_timeout={milliseconds} "
             f"-c idle_in_transaction_session_timeout={milliseconds}"
         )
+        # O servidor só corta o que ele ouve: se os pacotes somem depois de conectar, quem
+        # desiste é o cliente (tempo sem confirmação e sondas de conexão ociosa).
+        arguments["tcp_user_timeout"] = milliseconds
+        arguments["keepalives"] = 1
+        arguments["keepalives_idle"] = 10
+        arguments["keepalives_interval"] = 5
+        arguments["keepalives_count"] = 3
     if host not in LOCAL_HOSTS:
         # Verifica o certificado do servidor, não só cifra. O pacote do certifi funciona igual no
         # Linux e no Windows; `sslrootcert=system` falha com o libpq do psycopg binário.

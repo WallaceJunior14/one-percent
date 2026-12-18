@@ -16,7 +16,7 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from one_percent.history.postgres import PostgresHistoryStore
-from one_percent.history.schema import days, publications, runs
+from one_percent.history.schema import days, publications, run_results, runs
 
 logger = logging.getLogger(__name__)
 
@@ -57,10 +57,15 @@ def confirm_hash(store: PostgresHistoryStore, digest: str) -> ConfirmStatus:
 
 
 def has_pending_days(store: PostgresHistoryStore, window: timedelta = PENDING_WINDOW) -> bool:
-    """Há um dia gravado há pouco que ainda não foi confirmado?"""
+    """Há um dia gerado há pouco que ainda não foi confirmado?
+
+    Só execuções `generated` contam: `not_published` grava o dia, mas nunca o envia ao site.
+    """
     query = select(
         exists()
         .where(days.c.run_id == runs.c.id)
+        .where(run_results.c.run_id == runs.c.id)
+        .where(run_results.c.status == "generated")
         .where(~exists().where(publications.c.day_id == days.c.id))
         .where(runs.c.started_at > func.now() - window)
     )
@@ -95,7 +100,9 @@ def confirm_latest(
         content = fetch_latest()
         if content is not None:
             found = confirm_hash(store, content_digest(content))
-            if found != "unknown":
+            # Com um dia pendente, um hash já confirmado é o dia anterior ainda servido pelo
+            # Pages: continua esperando em vez de dar o dia de hoje por tratado.
+            if found == "confirmed" or (found == "already_confirmed" and not wait):
                 return found
             status = "unknown"
         if not wait:

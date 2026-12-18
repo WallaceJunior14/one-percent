@@ -3,7 +3,7 @@ from pathlib import Path
 
 from sqlalchemy import text
 
-from one_percent.history.confirm import Waiting, confirm_hash, confirm_latest
+from one_percent.history.confirm import Waiting, confirm_hash, confirm_latest, has_pending_days
 from one_percent.history.database import create_history_engine
 from one_percent.history.postgres import PostgresHistoryStore
 from tests.integration.history.conftest import TestDatabase
@@ -86,6 +86,38 @@ def test_waits_for_pages_to_serve_the_new_day(
 
     assert status == "confirmed"
     assert clock.sleeps == [15, 15]
+
+
+def test_keeps_waiting_while_pages_serves_yesterdays_confirmed_day(
+    migrated_database: TestDatabase, writer_url: str, tmp_path: Path
+) -> None:
+    store = PostgresHistoryStore(writer_url)
+    yesterday = publish_day(store, tmp_path / "d0", "run-1", days=0)
+    assert confirm_hash(store, _sha(yesterday)) == "confirmed"
+    today = publish_day(store, tmp_path / "d1", "run-2", days=1)
+    served = iter([yesterday, yesterday, today])  # o Pages demora a trocar o latest.json
+    clock = Clock()
+
+    status = confirm_latest(store, lambda: next(served), clock.waiting())
+
+    assert status == "confirmed"
+    assert clock.sleeps == [15, 15]
+    assert [h for h, _ in _publications(migrated_database)] == [_sha(yesterday), _sha(today)]
+
+
+def test_not_published_day_is_not_pending(
+    migrated_database: TestDatabase, writer_url: str, tmp_path: Path
+) -> None:
+    store = PostgresHistoryStore(writer_url)
+    publish_day(store, tmp_path, "run-1")
+    assert has_pending_days(store)  # execução gerada e ainda não confirmada
+    engine = create_history_engine(migrated_database.admin_url)
+    with engine.begin() as connection:
+        connection.execute(text("update run_results set status = 'not_published'"))
+    engine.dispose()
+
+    # `not_published` nunca chega ao site: esperar por ele só gasta tempo.
+    assert not has_pending_days(store)
 
 
 def test_gives_up_after_the_wait_limit_without_confirming(

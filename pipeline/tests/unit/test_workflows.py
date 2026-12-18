@@ -1,6 +1,9 @@
 """Regras dos workflows do GitHub Actions (CR-002, SEC-001 a SEC-003)."""
 
+import os
 import re
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -329,3 +332,81 @@ def test_republish_input_reaches_the_shell_only_as_a_quoted_variable() -> None:
     assert 'republish "$REPUBLISH_RUN"' in republish["run"]
     assert "inputs.republish_run" in workflow["env"]["REPUBLISH_RUN"]
     assert "inputs.republish_run" not in _run_scripts(workflow["jobs"]["generate"])
+
+
+def _run_script(
+    script: str, env: dict[str, str], shim: str = ""
+) -> subprocess.CompletedProcess[str]:
+    """Executa o `run:` de um passo no bash, com `shim` definindo funções no lugar dos comandos."""
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash não disponível")
+    return subprocess.run(  # noqa: S603 - script do próprio repositório
+        [bash, "-s"],
+        input=f"{shim}\n{script}\n",
+        env={"PATH": os.environ.get("PATH", ""), **env},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "value", ["a b", "a;rm -rf /", "$(id)", "-x", ".hidden", "a" * 81, "a`id`", "a\nb"]
+)
+def test_republish_run_with_an_unexpected_format_never_reaches_the_command(value: str) -> None:
+    script = _generate_step("Republish stored version")["run"]
+
+    result = _run_script(script, {"REPUBLISH_RUN": value}, shim="python() { echo PYTHON-CALLED; }")
+
+    assert result.returncode == 2
+    assert "PYTHON-CALLED" not in result.stdout
+    assert "::error::republish_run inválido" in result.stdout
+
+
+def test_republish_run_with_the_pipeline_id_format_reaches_the_command() -> None:
+    script = _generate_step("Republish stored version")["run"]
+
+    result = _run_script(
+        script,
+        {"REPUBLISH_RUN": "gh-123-1-0a1b2c3d4e5f"},
+        shim='python() { echo "PYTHON-CALLED $*"; }',
+    )
+
+    assert result.returncode == 0
+    assert "PYTHON-CALLED -m one_percent republish gh-123-1-0a1b2c3d4e5f" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "query", ["?sslmode=require", "?sslmode=disable", "?x=1&sslrootcert=/tmp/x", "?sslcert=a"]
+)
+def test_backup_refuses_an_address_that_overrides_certificate_verification(query: str) -> None:
+    job = _backup_job()
+    script = job["steps"][_step_index(job, "pg_restore")]["run"]
+
+    result = _run_script(
+        script,
+        {
+            "HISTORY_BACKUP_URL": f"postgresql://u:p@host.example/db{query}",
+            "RUNNER_TEMP": "/nonexistent",
+        },
+        shim="docker() { echo DOCKER-CALLED; exit 99; }",
+    )
+
+    assert result.returncode == 1
+    assert "DOCKER-CALLED" not in result.stdout
+    assert "::error::HISTORY_BACKUP_URL não pode trazer sslmode" in result.stdout
+
+
+def test_only_the_gh_pages_publisher_keeps_the_checkout_credentials() -> None:
+    kept: list[str] = []
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for name, job in _load(path)["jobs"].items():
+            for step in job["steps"]:
+                if step.get("uses", "").startswith("actions/checkout@") and (
+                    step.get("with", {}).get("persist-credentials") is not False
+                ):
+                    kept.append(f"{path.name}:{name}")
+
+    assert kept == ["daily-content.yml:publish"]  # só ele faz push no gh-pages (SEC-016)

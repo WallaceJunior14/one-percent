@@ -15,6 +15,7 @@ from one_percent.history.alerts import (
     quota_alert,
 )
 from one_percent.history.postgres import PostgresHistoryStore
+from one_percent.history.queries import source_health
 from one_percent.history.records import RunOutcome, RunStart
 from one_percent.sources.collect import SourceFailure
 from tests.integration.history.conftest import TestDatabase
@@ -31,12 +32,14 @@ def _record(
     failed: tuple[str, ...] = (),
     status: str = "generated",
     external_id: str | None = None,
+    origin: str | None = None,
 ) -> None:
     run = RunStart(
         external_id or f"run-{day}",
-        "schedule",
+        "schedule" if origin is None else "reprocess",
         FIRST_DAY + timedelta(days=day),
         "0.1.0",
+        origin_external_id=origin,
     )
     failures = tuple(SourceFailure(source, "timeout", 3) for source in failed)
     store.finish_run(run, RunOutcome(status=status, source_failures=failures))  # type: ignore[arg-type]
@@ -84,6 +87,18 @@ def test_reruns_of_the_same_day_count_once_and_skipped_runs_are_ignored(writer_u
     _record(store, 2, status="skipped")
 
     assert failing_sources(store, streak=3) == []
+
+
+def test_a_reprocessing_does_not_erase_the_failures_of_its_day(writer_url: str) -> None:
+    store = PostgresHistoryStore(writer_url)
+    for day in range(3):
+        _record(store, day, failed=("arxiv",))
+    # Reprocessar não coleta: não tem falhas de fonte e não deve apagar as do dia 2 (CR-004).
+    _record(store, 2, external_id="reprocess-2", origin="run-2")
+
+    assert failing_sources(store, streak=3) == ["arxiv"]
+    health = {h.source_id: h.consecutive_days for h in source_health(store, FIRST_DAY)}
+    assert health == {"arxiv": 3}  # as duas consultas concordam
 
 
 def test_collects_quota_and_source_alerts_together(writer_url: str) -> None:

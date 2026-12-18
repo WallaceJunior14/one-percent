@@ -114,7 +114,20 @@ jobs:
         env:
           HISTORY_DATABASE_URL: ${{ secrets.HISTORY_DATABASE_URL }}
           PYTHONPATH: src
-        run: python -m one_percent republish "$REPUBLISH_RUN" --out ../site
+        run: |
+          # Só os formatos de id que o pipeline gera (o CLI confere de novo).
+          export LC_ALL=C
+          case "$REPUBLISH_RUN" in
+            *[!A-Za-z0-9._-]*|[!A-Za-z0-9]*)
+              echo "::error::republish_run inválido: use o external_id da execução (letras, números, ponto, hífen e sublinhado)."
+              exit 2
+              ;;
+          esac
+          if [ "${#REPUBLISH_RUN}" -gt 80 ]; then
+            echo "::error::republish_run inválido: mais de 80 caracteres."
+            exit 2
+          fi
+          python -m one_percent republish "$REPUBLISH_RUN" --out ../site
 
       - name: Add schema and Pages marker
         run: |
