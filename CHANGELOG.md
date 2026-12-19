@@ -4,8 +4,15 @@ Todas as mudanças relevantes deste projeto. Formato [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-19
+
+Primeira versão instalável pelo celular (spec [004](specs/004-app-instalavel/spec.md)).
+
 ### Changed
 
+- O aviso "Atualize o app" leva à página de download da versão nova.
+- Ícone, tela de abertura e cor de fundo próprios, nos temas claro e escuro.
+- Backup automático do Android desligado: os dados ficam só no celular.
 - **Divisão do feed por peso de área** (spec 002): cada área tem um peso publicado no conteúdo; com todas as áreas escolhidas, a divisão continua meio a meio entre os grupos, mas com escolha parcial passa a ser proporcional aos pesos (ex.: Tecnologia + Economia = 9 + 6).
 - O app decide se o conteúdo está atrasado pelo horário de publicação (aviso após 30 h), não pela data do celular.
 - Textos do LLM acima do limite são encurtados no fim de frase, em vez de descartar o card.
@@ -13,6 +20,8 @@ Todas as mudanças relevantes deste projeto. Formato [Keep a Changelog](https://
 
 ### Added
 
+- **App instalável**: APK gerado no EAS e publicado nas releases do GitHub; correções de telas e textos chegam sem reinstalar.
+- Versão instalada e correção aplicada na tela de progresso.
 - **Histórico de publicações em Postgres** (spec 003, ADR 0008): execuções, itens coletados, descartes, cards, versões por dia, custo e falhas por fonte; opcional, ativado por `HISTORY_DATABASE_URL`.
 - Feed sem repetir cards dos 7 dias anteriores (`history.repeat_window_days`; 0 desliga).
 - Backup semanal criptografado com `age` (workflow `db-backup`) e retenção do dado bruto (`history.raw_retention_days`, 180 dias; workflow `db-purge`); migrações pelo workflow `db-migrate`.
