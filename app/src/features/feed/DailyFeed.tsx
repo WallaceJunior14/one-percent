@@ -18,6 +18,7 @@ import { composeFeed } from './composeFeed';
 import { resolveFeedSettings } from './feedSettings';
 import { FeedScreen } from './FeedScreen';
 import { t } from '@/shared/i18n/pt-BR';
+import { UpdateNotice } from '@/shared/ui/UpdateNotice';
 
 export type DailyFeedDependencies = {
   api: ContentApi;
@@ -29,6 +30,8 @@ export type DailyFeedDependencies = {
   quiz: QuizRepository;
   seenStories: SeenStoriesRepository;
   reminders: Pick<ReminderService, 'refresh'>;
+  /** Página de download do APK, aberta pelo aviso de atualização. */
+  downloadUrl?: string;
 };
 
 type Props = {
@@ -172,7 +175,7 @@ export function DailyFeed({
         <View style={styles.center}>
           <Text style={styles.title}>{t.feed.loadFailed}</Text>
           <Text style={styles.text}>{t.feed.checkConnection}</Text>
-          {state.updateSuggested && <Text style={styles.text}>{t.feed.updateSuggestion}</Text>}
+          {state.updateSuggested && <UpdateNotice downloadUrl={deps.downloadUrl} />}
           <Pressable accessibilityRole="button" onPress={retry} style={styles.button}>
             <Text style={styles.buttonLabel}>{t.feed.retry}</Text>
           </Pressable>
@@ -185,6 +188,7 @@ export function DailyFeed({
           areaNames={state.areaNames}
           stale={state.stale}
           updateSuggested={state.updateSuggested}
+          downloadUrl={deps.downloadUrl}
           expectedSize={state.expectedSize}
           onFinished={() => void completeDay(state.cards, state.quizQuestions)}
           onEditAreas={onEditAreas}

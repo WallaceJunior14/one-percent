@@ -1,5 +1,6 @@
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { versionLabel } from '@/features/appInfo/versionLabel';
 import { formatTime, type ReminderSettings } from '@/features/reminders/reminderScheduler';
 import { Pill } from '@/shared/ui/Pill';
 import { type Theme, useTheme } from '@/shared/ui/theme';
@@ -17,6 +18,8 @@ type Props = {
   onBack(): void;
   reminder: ReminderSettings;
   onEditReminder(): void;
+  /** Versão do APK instalado e, se houver, a correção aplicada por cima dela. */
+  appVersion: { version: string; updateId: string | null };
 };
 
 /** Progresso acumulado: sequências, totais lidos, distribuição por área e quiz. */
@@ -28,6 +31,7 @@ export function ProfileScreen({
   onBack,
   reminder,
   onEditReminder,
+  appVersion,
 }: Props) {
   const theme = useTheme();
   const styles = makeStyles(theme);
@@ -92,6 +96,8 @@ export function ProfileScreen({
         <Text style={styles.sectionTitle}>{t.profile.reminder}</Text>
         <Text style={styles.muted}>{reminderLabel}</Text>
       </Pressable>
+
+      <Text style={styles.version}>{versionLabel(appVersion)}</Text>
     </ScrollView>
   );
 }
@@ -109,6 +115,7 @@ function makeStyles({ colors, spacing }: Theme) {
       backgroundColor: colors.surface,
     },
     stats: { flexDirection: 'row', justifyContent: 'space-around' },
+    version: { fontSize: 13, color: colors.textMuted, textAlign: 'center' },
     muted: { fontSize: 15, color: colors.textMuted },
     quiz: { fontSize: 17, fontWeight: '700', color: colors.text, textAlign: 'center' },
     sectionTitle: { fontSize: 17, fontWeight: '700', color: colors.text },

@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 
-import { progressRepository, quizRepository, reminderService } from '@/dependencies';
+import { appVersion, progressRepository, quizRepository, reminderService } from '@/dependencies';
 import { quizAverage } from '@/features/quiz/quizStats';
 import { calculateStreak } from '@/features/streak/calculateStreak';
 import { ProfileScreen } from '@/features/streak/ProfileScreen';
@@ -31,6 +31,7 @@ export default function ProfileRoute() {
     <ProfileScreen
       {...profile}
       areaNames={AREA_NAMES}
+      appVersion={appVersion}
       onBack={() => router.back()}
       onEditReminder={() => router.push('/reminder')}
     />

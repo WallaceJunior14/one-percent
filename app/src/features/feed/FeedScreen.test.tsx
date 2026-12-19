@@ -9,7 +9,15 @@ const content = parseDailyContent(sampleDay);
 const cards = content.cards.slice(0, 3);
 const areaNames = Object.fromEntries(content.areas.map((area) => [area.id, area.name]));
 
-async function setup(props: { stale?: boolean; expectedSize?: number } = {}) {
+async function setup(
+  props: {
+    stale?: boolean;
+    expectedSize?: number;
+    updateSuggested?: boolean;
+    downloadUrl?: string;
+    onOpenUrl?(url: string): void;
+  } = {},
+) {
   const onFinished = jest.fn();
   const onEditAreas = jest.fn();
   const onOpenSaved = jest.fn();
@@ -164,4 +172,17 @@ test('no_short_feed_notice_when_full', async () => {
   await setup({ expectedSize: cards.length });
 
   expect(screen.queryByText(/menos conteúdo/)).toBeNull();
+});
+
+test('outdated_notice_links_to_download_page', async () => {
+  const onOpenUrl = jest.fn();
+  await setup({
+    updateSuggested: true,
+    downloadUrl: 'https://example.com/releases/latest',
+    onOpenUrl,
+  });
+
+  fireEvent.press(screen.getByRole('button', { name: 'Baixar a versão nova' }));
+
+  expect(onOpenUrl).toHaveBeenCalledWith('https://example.com/releases/latest');
 });

@@ -1,6 +1,7 @@
 import { renderHook } from '@testing-library/react-native';
 import { useColorScheme } from 'react-native';
 
+import { navigationThemeFor } from './navigationTheme';
 import { contrastRatio, palettes, useTheme } from './theme';
 
 jest.mock('react-native/Libraries/Utilities/useColorScheme', () => ({
@@ -43,4 +44,12 @@ test('follows_the_system_color_scheme', async () => {
   scheme.mockReturnValue(null);
   const { result: fallback } = await renderHook(() => useTheme());
   expect(fallback.current.colors).toBe(palettes.light);
+});
+
+describe.each(['light', 'dark'] as const)('navigation theme (%s)', (name) => {
+  test('navigation_background_matches_theme', () => {
+    const navigation = navigationThemeFor(name);
+    expect(navigation.colors.background).toBe(palettes[name].background);
+    expect(navigation.dark).toBe(name === 'dark');
+  });
 });

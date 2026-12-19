@@ -48,6 +48,7 @@ export const t = {
     stale: 'O conteúdo de hoje ainda não chegou. Você está vendo o mais recente disponível.',
     updateSuggestion:
       'Há conteúdo novo num formato que esta versão não lê. Atualize o app para recebê-lo.',
+    downloadUpdate: 'Baixar a versão nova',
     endTitle: 'Você chegou ao fim de hoje',
     shortFeed: 'Hoje houve menos conteúdo nas áreas que você escolheu.',
     endNote: 'Sem rolagem infinita: o conteúdo de amanhã chega cedo.',
@@ -90,6 +91,10 @@ export const t = {
     days,
     current: (n: number) => `${n} ${plural(n, { one: 'dia seguido', other: 'dias seguidos' })}`,
     best: (n: number) => `Maior sequência: ${days(n)}`,
+  },
+  appInfo: {
+    version: (version: string) => `Versão ${version}`,
+    fix: (id: string) => `correção ${id}`,
   },
   profile: {
     title: 'Meu progresso',

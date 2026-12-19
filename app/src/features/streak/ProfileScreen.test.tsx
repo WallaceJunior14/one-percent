@@ -17,6 +17,7 @@ async function renderScreen(props: Partial<Parameters<typeof ProfileScreen>[0]> 
       onBack={onBack}
       reminder={{ enabled: false, hour: 8, minute: 0 }}
       onEditReminder={onEditReminder}
+      appVersion={{ version: '0.2.0', updateId: null }}
       {...props}
     />,
   );
@@ -96,4 +97,14 @@ test('shows_reminder_time_when_on', async () => {
   await renderScreen({ reminder: { enabled: true, hour: 7, minute: 30 } });
 
   expect(screen.getByRole('button', { name: 'Lembrete diário: 07:30' })).toBeOnTheScreen();
+});
+
+test('shows_installed_version_and_applied_update', async () => {
+  await renderScreen();
+  expect(screen.getByText('Versão 0.2.0')).toBeOnTheScreen();
+});
+
+test('shows_applied_update_next_to_the_version', async () => {
+  await renderScreen({ appVersion: { version: '0.2.0', updateId: 'a1b2c3d4-0000' } });
+  expect(screen.getByText('Versão 0.2.0 · correção a1b2c3d4')).toBeOnTheScreen();
 });

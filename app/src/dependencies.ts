@@ -1,4 +1,6 @@
+import * as Application from 'expo-application';
 import Constants from 'expo-constants';
+import * as Updates from 'expo-updates';
 
 import { catalogFrom } from '@/features/content/catalog';
 import { createHttpContentApi } from '@/features/content/contentApi';
@@ -12,11 +14,19 @@ import { createSeenStoriesRepository } from '@/features/stories/seenStories';
 import { expoNotificationScheduler } from '@/features/reminders/expoNotificationScheduler';
 import { createReminderService } from '@/features/reminders/reminderScheduler';
 import { createProgressRepository } from '@/features/streak/progress';
-import { contentBaseUrlFrom } from '@/shared/config/buildConfig';
+import { contentBaseUrlFrom, downloadUrlFrom } from '@/shared/config/buildConfig';
 import { systemClock } from '@/shared/lib/dates';
 import { asyncStorageStore } from '@/shared/lib/keyValueStore';
 
 export const CONTENT_BASE_URL = contentBaseUrlFrom(Constants.expoConfig?.extra);
+
+export const DOWNLOAD_URL = downloadUrlFrom(Constants.expoConfig?.extra);
+
+/** Versão do APK instalado e, se houver, a correção aplicada por cima dela. */
+export const appVersion = {
+  version: Application.nativeApplicationVersion ?? Constants.expoConfig?.version ?? '',
+  updateId: Updates.updateId ?? null,
+};
 
 const cachedContent = () => readCachedContent(asyncStorageStore, systemClock);
 
@@ -52,4 +62,5 @@ export const appDependencies: DailyFeedDependencies = {
   quiz: quizRepository,
   seenStories: seenStoriesRepository,
   reminders: reminderService,
+  downloadUrl: DOWNLOAD_URL,
 };

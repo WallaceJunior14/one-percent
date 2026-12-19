@@ -14,6 +14,7 @@ import { StoriesBar } from '@/features/stories/StoriesBar';
 import { StoryViewer } from '@/features/stories/StoryViewer';
 import { Pill } from '@/shared/ui/Pill';
 import { type Theme, useTheme } from '@/shared/ui/theme';
+import { UpdateNotice } from '@/shared/ui/UpdateNotice';
 import { CardDetailSheet } from './CardDetailSheet';
 import { CardPreview } from './CardPreview';
 import { t } from '@/shared/i18n/pt-BR';
@@ -29,6 +30,8 @@ type Props = {
   expectedSize?: number;
   /** O conteúdo novo saiu num formato que só uma versão nova do app lê. */
   updateSuggested?: boolean;
+  /** Página de download da versão nova, mostrada no aviso de atualização. */
+  downloadUrl?: string;
   /** Chamado uma vez, ao tocar em "Concluir o dia" no fim da lista. */
   onFinished(): void;
   onEditAreas(): void;
@@ -59,6 +62,7 @@ export function FeedScreen({
   areaNames,
   stale,
   updateSuggested,
+  downloadUrl,
   expectedSize,
   onFinished,
   onEditAreas,
@@ -118,7 +122,7 @@ export function FeedScreen({
         <Text style={styles.progress}>{t.feed.seen(seen, cards.length)}</Text>
       </View>
       {stale && <Text style={styles.warning}>{t.feed.stale}</Text>}
-      {updateSuggested && <Text style={styles.warning}>{t.feed.updateSuggestion}</Text>}
+      {updateSuggested && <UpdateNotice downloadUrl={downloadUrl} onOpenUrl={onOpenUrl} />}
       <FlatList
         testID="feed-list"
         data={cards}
