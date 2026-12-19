@@ -51,7 +51,7 @@ export const t = {
     downloadUpdate: 'Baixar a versão nova',
     endTitle: 'Você chegou ao fim de hoje',
     shortFeed: 'Hoje houve menos conteúdo nas áreas que você escolheu.',
-    endNote: 'Sem rolagem infinita: o conteúdo de amanhã chega cedo.',
+    endNote: 'Sem rolagem infinita: o conteúdo de amanhã chega cedo. (teste de correção)',
     finishDay: 'Concluir o dia',
     loading: 'Carregando o conteúdo do dia',
     loadFailed: 'Não foi possível carregar o conteúdo',
