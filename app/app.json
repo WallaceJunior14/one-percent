@@ -52,14 +52,24 @@
     },
     "extra": {
       "contentBaseUrl": "https://wallacejunior14.github.io/one-percent/",
-      "downloadUrl": "https://github.com/wallacejunior14/one-percent/releases/latest"
+      "downloadUrl": "https://github.com/wallacejunior14/one-percent/releases/latest",
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "d090e3a5-6ccf-4de0-be25-6a9faf549a6c"
+      }
     },
     "runtimeVersion": {
       "policy": "fingerprint"
     },
     "updates": {
+      "url": "https://u.expo.dev/d090e3a5-6ccf-4de0-be25-6a9faf549a6c",
       "checkAutomatically": "ON_LOAD",
       "fallbackToCacheTimeout": 0
-    }
+    },
+    "owner": "wallace_junior"
   }
 }

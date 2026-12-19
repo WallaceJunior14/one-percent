@@ -85,3 +85,7 @@ test('splash_has_light_and_dark_variants', () => {
   expect(require('../../../assets/splash-icon.png')).toBeDefined();
   expect(require('../../../assets/splash-icon-dark.png')).toBeDefined();
 });
+
+test('updates_come_from_the_linked_expo_project', () => {
+  expect(expo.updates.url).toBe(`https://u.expo.dev/${expo.extra.eas.projectId}`);
+});

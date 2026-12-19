@@ -61,7 +61,7 @@ Ordem: o código do app e a configuração (fases 1 e 2) rodam só com testes lo
 - [x] T430 `scripts/releaseCheck.ts`: falha se a tag diferir da versão do `app.json`, do `package.json` ou de uma seção do `CHANGELOG.md`; se tudo bater, devolve o texto da seção
   - Teste: `releaseCheck.test.ts` — `fails_when_tag_differs_from_app_json`, `fails_when_tag_differs_from_package_json`, `fails_when_changelog_section_is_missing`, `returns_changelog_section_when_all_match`
   - Cobre: RF-309, H5.3
-- [ ] T431 **[Autor]** Criar a conta gratuita no Expo sem cadastrar cartão, entrar pelo terminal e vincular o projeto (`eas init`)
+- [x] T431 **[Autor]** Criar a conta gratuita no Expo sem cadastrar cartão, entrar pelo terminal e vincular o projeto (`eas init`)
   - Teste: `eas whoami` mostra a conta
   - Cobre: RNF-301
 - [ ] T432 **[Autor]** Criar o token do Expo e salvá-lo num ambiente do GitHub restrito ao `main` e às tags `v*`
